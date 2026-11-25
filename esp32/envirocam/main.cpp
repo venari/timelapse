@@ -30,6 +30,7 @@
 #include <NimBLEDevice.h>
 #include <time.h>
 #include <sys/time.h>
+#include <esp_sntp.h>
 #include <ArduinoJson.h>
 #include <vector>
 #include <algorithm>
@@ -76,6 +77,7 @@
 #define CELLULAR_UPLINK_ENABLED 1
 #endif
 #define NTP_SERVER              "pool.ntp.org"
+#define NTP_SYNC_TIMEOUT_MS      5000       // How long connectWiFiAndSyncTime() waits for SNTP to answer
 #define GMT_OFFSET_SEC           0          // Adjust for local timezone
 #define DAY_LIGHT_OFFSET_SEC     0          // Adjust for daylight saving
 
@@ -317,6 +319,16 @@ uint32_t clockSessionId = 0;
 int64_t wakeClockAnchorMs = 0;
 uint32_t wakeMillisAnchor = 0;
 bool wakeClockUnsynced = false;
+
+// For noteClockSetFromSource()'s drift logging. wakeClockWasSet is whether the clock was already
+// plausible when this wake started (unlike wakeClockUnsynced, onClockSyncedThisWake() doesn't
+// clear it); clockDriftLoggedThisWake stops a second set in the same wake from being measured
+// against an anchor the first one already made stale. lastClockSetRealMs is the real time of the
+// last set from an outside source, to turn an offset into a rate - RTC memory, so it survives
+// deep sleep; if a power loss or panic wipes it, the next set just logs the offset without a rate.
+bool wakeClockWasSet = false;
+bool clockDriftLoggedThisWake = false;
+RTC_DATA_ATTR int64_t lastClockSetRealMs = 0;
 
 // Consecutive GPS-fix failure count and remaining backoff skips - see GPS_FAILURE_BACKOFF_THRESHOLD
 // above. RTC memory rather than CONFIG_FILE: only needs to survive deep sleep between wake cycles,
@@ -1286,6 +1298,8 @@ bool readWifiCredentials(String &ssid, String &password)
     return true;
 }
 
+void noteClockSetFromSource(const char *source);
+
 bool connectWiFiAndSyncTime()
 {
     String ssid, password;
@@ -1306,13 +1320,37 @@ bool connectWiFiAndSyncTime()
     Serial.println();
     logf("WiFi connected, IP: %s", WiFi.localIP().toString().c_str());
 
+    // Waits on SNTP's own status rather than getLocalTime(), which returns as soon as the clock
+    // merely looks plausible - with a clock that was already set, that was immediately, with the
+    // stale time, and SNTP's answer only landed some time after. Reset first so a COMPLETED left
+    // over from an earlier support-mode cycle can't be mistaken for this one.
+    sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
     configTime(GMT_OFFSET_SEC, DAY_LIGHT_OFFSET_SEC, NTP_SERVER);
 
-    struct tm timeinfo;
-    if (!getLocalTime(&timeinfo)) {
-        logLine("Failed to obtain time from NTP server!");
-        return false;
+    uint32_t ntpStart = millis();
+    bool ntpAnswered = false;
+    while (millis() - ntpStart < NTP_SYNC_TIMEOUT_MS) {
+        if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
+            ntpAnswered = true;
+            break;
+        }
+        delay(50);
     }
+
+    struct tm timeinfo;
+    if (!ntpAnswered) {
+        if (!getLocalTime(&timeinfo, 0)) {
+            logLine("Failed to obtain time from NTP server!");
+            return false;
+        }
+        // Same outcome as before this waited on SNTP (getLocalTime() would have "succeeded" here
+        // anyway), so the sync schedule is unchanged - SNTP may still correct the clock later.
+        logf("NTP didn't answer within %d ms - carrying on with the existing clock", NTP_SYNC_TIMEOUT_MS);
+        return true;
+    }
+
+    noteClockSetFromSource("NTP");
+    getLocalTime(&timeinfo, 0);
     logf("Time synced: %04d-%02d-%02d %02d:%02d:%02d",
          timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
          timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
@@ -3053,6 +3091,7 @@ void setSystemClockUtc(time_t utc, const char *source)
 {
     struct timeval tv = { .tv_sec = utc, .tv_usec = 0 };
     settimeofday(&tv, nullptr);
+    noteClockSetFromSource(source);
 
     struct tm check;
     gmtime_r(&utc, &check);
@@ -3069,6 +3108,42 @@ void noteWakeClockAnchor()
     wakeClockAnchorMs = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
     wakeMillisAnchor = millis();
     wakeClockUnsynced = tv.tv_sec < CLOCK_PLAUSIBLE_AFTER_EPOCH;
+    wakeClockWasSet = !wakeClockUnsynced;
+    clockDriftLoggedThisWake = false;
+}
+
+// Call right after the clock has been set from an outside source (NTP, cellular, GPS or the setup
+// AP's phone button). If it was
+// already set when this wake started, logs how far it had drifted - the raw reading is
+// reconstructed from the wake-start anchor the same way onClockSyncedThisWake() does it - and, if
+// the previous set is on record, the drift rate over the time between the two. The rate covers
+// awake time as well as deep sleep, so it's the real-world figure for this duty cycle. Cellular,
+// GPS and the phone only give whole seconds, so their offsets carry up to about 1 s of error; NTP is good to
+// a few ms. A short gap between sets therefore gives a noisy rate - the long gaps are the useful ones.
+void noteClockSetFromSource(const char *source)
+{
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    int64_t realNowMs = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+
+    if (wakeClockWasSet && !clockDriftLoggedThisWake) {
+        clockDriftLoggedThisWake = true;
+        int64_t rawNowMs = wakeClockAnchorMs + (int64_t)(uint32_t)(millis() - wakeMillisAnchor);
+        int64_t offsetMs = realNowMs - rawNowMs;   // positive = device clock was behind (running slow)
+        const char *direction = offsetMs >= 0 ? "behind" : "ahead";
+        double offsetS = fabs(offsetMs / 1000.0);
+
+        if (lastClockSetRealMs > 0 && realNowMs > lastClockSetRealMs) {
+            double sinceLastS = (realNowMs - lastClockSetRealMs) / 1000.0;
+            double ppm = offsetMs * 1000.0 / sinceLastS;
+            logf("Clock drift (%s): device clock was %.3f s %s after %.2f h since last set (%+.0f ppm, %+.1f s/day)",
+                 source, offsetS, direction, sinceLastS / 3600.0, ppm, ppm * 86400.0 / 1e6);
+        } else {
+            logf("Clock drift (%s): device clock was %.3f s %s (no previous set on record, so no rate)",
+                 source, offsetS, direction);
+        }
+    }
+    lastClockSetRealMs = realNowMs;
 }
 
 // If the clock started this wake unsynced and is now set (NTP, cellular or GPS - doesn't matter
