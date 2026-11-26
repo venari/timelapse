@@ -238,7 +238,7 @@
 #define DEFAULT_API_URL              "https://timelapse-dev.azurewebsites.net/api/"
 #define DEFAULT_HFLIP                false
 #define DEFAULT_VFLIP                false
-#define DEFAULT_GEO_INTERVAL_S       (60 * 60)   // Check GPS position once an hour by default
+#define DEFAULT_GEO_INTERVAL_S       0           // 0 = never power the GPS up for routine position checks (see updateGeoLocationIfDue()) - set the position from the setup AP page instead
 #define DEFAULT_AUTO_SYNC_PERIOD_S   (5 * 60)    // Force a WiFi resync/upload after this long, to correct clock drift
 #define DEFAULT_CAMERA_MODEL         "OV5640"    // Overridden below by on-the-fly PID detection - see setup()
 #define DEFAULT_CAMERA_WARMUP_FRAMES 2            // Frames grabbed+discarded after sensor init to let AEC/AWB converge - see setup()
@@ -3380,7 +3380,9 @@ void recordGpsFailure()
 // Powers on the SIM7670G's modem/GNSS chip (a separate radio from the ESP32's own WiFi, which is
 // still what uploads go out over), waits for a GPS fix, and updates
 // config.geoLat/geoLon/geoTimeRecorded - but only once config.geoIntervalS has actually elapsed
-// since the last fix (or none has ever been recorded). Persists straight to CONFIG_FILE on
+// since the last fix (or none has ever been recorded). A geoIntervalS of 0 (the default) turns
+// these routine fixes off altogether - gpsSyncTime()'s clock recovery is separate and unaffected.
+// Persists straight to CONFIG_FILE on
 // success, independent of the API-driven config fields (see applyDeviceConfigFromApiResponse) -
 // a GPS fix is determined locally and the API has no way to hand one back.
 //
@@ -4252,6 +4254,42 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "if(clockSet&&!confirm('Device clock is already set. Replace it with this phone\\'s time?'))return;"
             "post('/settime?epoch_ms='+Date.now(),null,'settimeResult');};</script>";
 
+    // Camera location from the installer's phone - see the "/setlocation" handler. Browsers only
+    // hand out the phone's GPS position to HTTPS pages, and this one is plain HTTP on the AP, so
+    // the button usually can't work: it says so and falls back to pasting coordinates copied
+    // from the phone's maps app (accepts "lat, lon" with a comma or a space, e.g. as Google Maps
+    // copies them). The button is kept for any browser that does allow it.
+    bool locationSet = !(deviceConfig.geoLat == 0 && deviceConfig.geoLon == 0);
+    html += "<p>Camera location: " + (locationSet
+                ? String(deviceConfig.geoLat, 6) + ", " + String(deviceConfig.geoLon, 6) + " (recorded " +
+                  (deviceConfig.geoTimeRecorded.length() ? deviceConfig.geoTimeRecorded : String("at unknown time")) + ")"
+                : String("<b>not set</b> (sunrise/sunset uses Wellington)")) + "<br>";
+    html += "<button id=\"locPhone\" style=\"font-size:1em\">Use this phone's location</button><br>"
+            "<input id=\"locText\" placeholder=\"or paste coordinates, e.g. -41.2865, 174.7762\" "
+            "style=\"font-size:1em;width:100%;max-width:22em\"><br>"
+            "<button id=\"locSave\" style=\"font-size:1em\">Save pasted location</button>"
+            " <span id=\"locResult\"></span></p>";
+    html += "<script>var locSet=" + String(locationSet ? "true" : "false") + ";"
+            "function sendLoc(lat,lon,acc){"
+            "if(locSet&&!confirm('Replace the location already saved on this camera?'))return;"
+            "var b=new URLSearchParams();b.append('lat',lat);b.append('lon',lon);"
+            "if(acc!=null)b.append('accuracy',acc);b.append('epoch_ms',Date.now());"
+            "post('/setlocation',b,'locResult');}"
+            "document.getElementById('locPhone').onclick=function(){"
+            "var r=document.getElementById('locResult');"
+            "if(!window.isSecureContext||!navigator.geolocation){"
+            "r.textContent='This phone will not share its location with this page (it is not HTTPS). "
+            "Open your maps app, drop a pin where the camera is, copy its coordinates and paste them below.';return;}"
+            "r.textContent='Getting location...';"
+            "navigator.geolocation.getCurrentPosition(function(p){"
+            "sendLoc(p.coords.latitude,p.coords.longitude,Math.round(p.coords.accuracy));},"
+            "function(e){r.textContent='Could not get location ('+e.message+') - paste coordinates instead.';},"
+            "{enableHighAccuracy:true,timeout:20000,maximumAge:0});};"
+            "document.getElementById('locSave').onclick=function(){"
+            "var m=document.getElementById('locText').value.match(/(-?\\d+(?:\\.\\d+)?)\\s*[,\\s]\\s*(-?\\d+(?:\\.\\d+)?)/);"
+            "if(!m){document.getElementById('locResult').textContent='Enter latitude then longitude, e.g. -41.2865, 174.7762';return;}"
+            "sendLoc(m[1],m[2],null);};</script>";
+
     // WiFi network override - see readWifiCredentials()/the "/wifi" handler. The current password
     // is never sent back out to the page; saving always takes whatever's in the password box
     // (blank = open network). Takes effect from the next wake's connection attempt.
@@ -4277,8 +4315,8 @@ String buildStatusHtml(uint32_t windowRemainingS)
     html += "<li>Uptime: " + String(millis() / 1000) + "s</li>";
     html += "<li>Battery: " + String(batteryMv) + "mV (" + String(get_battery_percent(batteryMv)) + "%)</li>";
     html += "<li>Solar: " + String(get_solar_voltage()) + "mV</li>";
-    html += "<li>GPS: " + String(deviceConfig.geoLat, 6) + ", " + String(deviceConfig.geoLon, 6) +
-            " (fix recorded " + (deviceConfig.geoTimeRecorded.length() ? deviceConfig.geoTimeRecorded : String("never")) + ")</li>";
+    html += "<li>Automatic GPS position checks: " + (deviceConfig.geoIntervalS == 0
+                ? String("off") : "every " + String(deviceConfig.geoIntervalS) + "s") + "</li>";
     // The page now runs before this boot's own sync/capture (see maybeRunSetupApWindow()), so this
     // shows the last time any earlier boot got through, from LAST_SYNC_FILE.
     time_t lastSync = readLastSyncTime();
@@ -4428,6 +4466,46 @@ void runSetupApWindow()
         setSystemClockUtc(utc, "phone (setup AP)");
         onClockSyncedThisWake();
         server.send(200, "text/plain", "Clock set to " + getISO8601Timestamp() + " UTC");
+    });
+    // See buildStatusHtml()'s location controls. Stored exactly like a GPS fix (geoLat/geoLon/
+    // geoTimeRecorded in CONFIG_FILE), so isNightForExposure() and every telemetry record from
+    // here on carry it, and the API sees it the same way. Stamped with the phone's own time,
+    // since this boot's clock may not be set yet. 0,0 is rejected - it's this firmware's "no
+    // position" value (see DEFAULT_LAT), and toDouble() also returns 0 for unparseable input.
+    server.on("/setlocation", HTTP_POST, [&server]() {
+        if (!server.hasArg("lat") || !server.hasArg("lon")) {
+            server.send(400, "text/plain", "Missing latitude/longitude");
+            return;
+        }
+        double lat = server.arg("lat").toDouble();
+        double lon = server.arg("lon").toDouble();
+        if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0)) {
+            logf("Rejected phone location \"%s\", \"%s\"", server.arg("lat").c_str(), server.arg("lon").c_str());
+            server.send(400, "text/plain", "That doesn't look like a valid latitude, longitude");
+            return;
+        }
+
+        time_t when = (time_t)(strtoll(server.arg("epoch_ms").c_str(), nullptr, 10) / 1000);
+        if (when < CLOCK_PLAUSIBLE_AFTER_EPOCH || when >= 4102444800LL) {
+            when = time(nullptr);
+        }
+        String recorded = "";
+        if (when >= CLOCK_PLAUSIBLE_AFTER_EPOCH) {
+            struct tm whenTm;
+            gmtime_r(&when, &whenTm);
+            char buf[25];
+            strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &whenTm);
+            recorded = buf;
+        }
+
+        deviceConfig.geoLat = lat;
+        deviceConfig.geoLon = lon;
+        deviceConfig.geoTimeRecorded = recorded;
+        writeDeviceConfig(deviceConfig);
+
+        String accuracy = server.hasArg("accuracy") ? " (phone GPS, +/-" + server.arg("accuracy") + " m)" : " (pasted)";
+        logf("Location set from phone (setup AP): %.6f, %.6f%s", lat, lon, accuracy.c_str());
+        server.send(200, "text/plain", "Location saved: " + String(lat, 6) + ", " + String(lon, 6));
     });
     // See buildStatusHtml()'s WiFi form and readWifiCredentials(). Not tested against the network
     // here - the radio's busy being the AP - so it's only checked for being well-formed; the next

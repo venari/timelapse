@@ -54,8 +54,9 @@ public class Device
     // How often (in seconds) the device checks GPS position (see updateGeoLocationIfDue() in
     // the .ino) and how often it reconnects to WiFi to sync its clock and upload its backlog
     // (see the needsSync check in setup()) - both pushed down the same way as CameraIntervalS
-    // above.
-    public int GeoIntervalS {get; set;} = 3600;
+    // above. GeoIntervalS 0 (the default) means the device never powers its GPS up for routine
+    // position checks - the installer sets the position from the setup AP page instead.
+    public int GeoIntervalS {get; set;} = 0;
     public int AutoSyncPeriodS {get; set;} = 300;
 
     // One-shot trigger, pushed down the same way as the fields above: set this true to clear the

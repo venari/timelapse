@@ -87,7 +87,7 @@ const emptyDefaults: DeviceEditForm = {
   vflip: false,
   enableLongExposureAtNight: true,
   longExposureXclkHz: 8000000,
-  geoIntervalS: 3600,
+  geoIntervalS: 0,
   autoSyncPeriodS: 300,
   resetSetupApAttempts: false,
   location: {
