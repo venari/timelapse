@@ -7,6 +7,7 @@ import { TelemetryGraph } from '@/pages/TelemetryGraph';
 import { LogViewer } from '@/pages/LogViewer';
 import { DeviceEdit } from '@/pages/DeviceEdit';
 import { Login } from '@/pages/Login';
+import { Locate } from '@/pages/Locate';
 import { EventsIndex } from '@/pages/EventsIndex';
 import { EventCreate } from '@/pages/EventCreate';
 import { EventDetail } from '@/pages/EventDetail';
@@ -27,6 +28,7 @@ function App() {
       <Router>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/locate" element={<Locate />} />
           <Route element={<Layout />}>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<Dashboard />} />

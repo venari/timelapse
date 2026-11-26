@@ -4264,6 +4264,16 @@ String buildStatusHtml(uint32_t windowRemainingS)
                 ? String(deviceConfig.geoLat, 6) + ", " + String(deviceConfig.geoLon, 6) + " (recorded " +
                   (deviceConfig.geoTimeRecorded.length() ? deviceConfig.geoTimeRecorded : String("at unknown time")) + ")"
                 : String("<b>not set</b> (sunrise/sunset uses Wellington)")) + "<br>";
+    // Point the installer at the site's HTTPS /locate page, which CAN read the phone's GPS and
+    // copies it in the format the paste box takes. Base = apiUrl minus its path (e.g. "/api/").
+    {
+        ParsedUrl api = parseApiUrl(deviceConfig.apiUrl);
+        bool defaultPort = api.port == (api.https ? 443 : 80);
+        String locateUrl = String(api.https ? "https://" : "http://") + api.host +
+                           (defaultPort ? String("") : ":" + String(api.port)) + "/locate";
+        html += "<small>Tip: before joining this hotspot, open <b>" + htmlEscape(locateUrl) +
+                "</b> on your phone to copy its location, then paste it below.</small><br>";
+    }
     html += "<button id=\"locPhone\" style=\"font-size:1em\">Use this phone's location</button><br>"
             "<input id=\"locText\" placeholder=\"or paste coordinates, e.g. -41.2865, 174.7762\" "
             "style=\"font-size:1em;width:100%;max-width:22em\"><br>"
