@@ -334,6 +334,12 @@ RTC_DATA_ATTR int64_t lastClockSetRealMs = 0;
 // above. RTC memory rather than CONFIG_FILE: only needs to survive deep sleep between wake cycles,
 // not a real power loss, and a device that's just power-cycled deserves a fresh attempt anyway.
 RTC_DATA_ATTR int gpsConsecutiveFailures = 0;
+
+// The scheduled time (time(nullptr) epoch) of the last capture - see captureDueNow(). Kept on a
+// cameraIntervalS grid where possible rather than "when the shot actually happened", so photos
+// don't creep later by each wake's boot time. RTC memory: a power-on loses it, which just means
+// the first wake after takes a photo straight away. 0 = no capture yet this power-up.
+RTC_DATA_ATTR time_t lastCaptureSlotUtc = 0;
 RTC_DATA_ATTR int gpsBackoffSkipsRemaining = 0;
 RTC_DATA_ATTR int gpsClockConsecutiveFailures = 0;
 RTC_DATA_ATTR int gpsClockBackoffSkipsRemaining = 0;
@@ -549,6 +555,20 @@ struct ApiConnection {
 // mounted and LOG_DIR exists. Serial output happens either way, so nothing is lost before then.
 bool sdReady = false;
 
+// Use instead of Arduino's localTimeIfSynced(&tm). With a 0 ms timeout that function is racy: it
+// takes start = millis() and then loops while (millis() - start) <= 0, so if the millisecond ticks
+// over between those two reads the loop body never runs and it returns false even though the
+// clock is set. Seen in the field as log lines stamped "unsynced" in the middle of a synced
+// cellular session (busy UART/TLS traffic makes the tick more likely) - and the same false
+// "clock not set" also hit computeSleepSeconds() (skipping night sleep), the night check-in
+// decision and log rotation. Same check as getLocalTime() (year after 2016), with no loop.
+bool localTimeIfSynced(struct tm *info)
+{
+    time_t now = time(nullptr);
+    localtime_r(&now, info);
+    return info->tm_year > (2016 - 1900);
+}
+
 // Prints `line` to Serial and, once the SD card is ready, appends it to LOG_FILE prefixed with
 // the current date/time - lets a field unit's whole history be pulled off the SD card and
 // grepped by date without ever needing a serial connection to it. See rotateLogIfNeeded() for
@@ -563,7 +583,7 @@ void logLine(const String &line)
 
     char timestamp[20] = "unsynced";
     struct tm timeinfo;
-    if (getLocalTime(&timeinfo, 0)) {
+    if (localTimeIfSynced(&timeinfo)) {
         strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", &timeinfo);
     }
 
@@ -619,7 +639,7 @@ int fileLogVprintf(const char *fmt, va_list args)
 
         char timestamp[20] = "unsynced";
         struct tm timeinfo;
-        if (getLocalTime(&timeinfo, 0)) {
+        if (localTimeIfSynced(&timeinfo)) {
             strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", &timeinfo);
         }
 
@@ -883,6 +903,7 @@ void rotateLogIfNeeded();
 // captureIfDueDuringUpload(), which calls capturePhoto() - both defined near runWakeCycle()
 // further down still.
 DatedPath capturePhoto(TelemetryCounts &counts);
+uint32_t secondsUntilNextCapture();
 void captureIfDueDuringUpload(TelemetryCounts &counts, bool nightCheckin);
 
 // One capture+telemetry+upload cycle - see runWakeCycle() further down. setup() runs it once on
@@ -1353,7 +1374,7 @@ bool connectWiFiAndSyncTime()
 
     struct tm timeinfo;
     if (!ntpAnswered) {
-        if (!getLocalTime(&timeinfo, 0)) {
+        if (!localTimeIfSynced(&timeinfo)) {
             logLine("Failed to obtain time from NTP server!");
             return false;
         }
@@ -1364,7 +1385,7 @@ bool connectWiFiAndSyncTime()
     }
 
     noteClockSetFromSource("NTP");
-    getLocalTime(&timeinfo, 0);
+    localTimeIfSynced(&timeinfo);
     logf("Time synced: %04d-%02d-%02d %02d:%02d:%02d",
          timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
          timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
@@ -1578,7 +1599,7 @@ void pruneOldLogs(const struct tm &today)
 void rotateLogIfNeeded()
 {
     struct tm timeinfo;
-    if (!getLocalTime(&timeinfo, 0)) {
+    if (!localTimeIfSynced(&timeinfo)) {
         return;   // clock not synced yet - retry on a later boot once it is
     }
 
@@ -1592,16 +1613,62 @@ void rotateLogIfNeeded()
     if (!file) {
         return;   // no log yet - nothing to rotate
     }
-    String firstLine = file.readStringUntil('\n');
+    // The first *dated* line, not just the first line: lines written before the clock was set
+    // are stamped "unsynced" (see logLine()), and a log that happened to open with one of those
+    // used to get rotated to a junk "envirocam-unsynced S.log" name. Only the first few lines are
+    // checked - a file with no dated line near the top is left alone rather than guessed at.
+    String logDate = "";
+    for (int i = 0; i < 50 && file.available(); i++) {
+        String line = file.readStringUntil('\n');
+        int y, m, d;
+        if (line.length() >= 10 && line[4] == '-' && line[7] == '-' &&
+            sscanf(line.c_str(), "%4d-%2d-%2d", &y, &m, &d) == 3) {
+            logDate = line.substring(0, 10);
+            break;
+        }
+    }
     file.close();
 
-    if (firstLine.length() < 10 || firstLine.startsWith(today)) {
-        return;   // already logging under today's date
+    if (logDate.length() == 0 || logDate == today) {
+        return;   // already logging under today's date (or nothing to date it by)
     }
 
-    String rotatedPath = String(LOG_DIR) + "/envirocam-" + firstLine.substring(0, 10) + ".log";
-    SD.rename(LOG_FILE, rotatedPath);
-    logLine("Rotated previous day's log to " + rotatedPath);
+    // SD.rename() fails when the target already exists - and its result used to go unchecked, so
+    // once that happened (e.g. a second log opened on a day that had already been rotated) every
+    // single boot logged "Rotated previous day's log" while LOG_FILE just kept growing across days
+    // (seen in the field: 1.6 MB, all uploaded as "today's" log). Appending to the existing dated
+    // file instead keeps one file per day, and any upload offset already stored against that day
+    // stays valid since only new bytes go on the end.
+    String rotatedPath = String(LOG_DIR) + "/envirocam-" + logDate + ".log";
+    bool rotated = false;
+    if (!SD.exists(rotatedPath)) {
+        rotated = SD.rename(LOG_FILE, rotatedPath);
+    } else {
+        File src = SD.open(LOG_FILE, "r");
+        File dst = SD.open(rotatedPath, FILE_APPEND);
+        if (src && dst) {
+            static uint8_t buf[2048];
+            bool ok = true;
+            size_t got;
+            while ((got = src.read(buf, sizeof(buf))) > 0) {
+                if (dst.write(buf, got) != got) {
+                    ok = false;
+                    break;
+                }
+            }
+            src.close();
+            dst.close();
+            rotated = ok && SD.remove(LOG_FILE);
+        } else {
+            if (src) src.close();
+            if (dst) dst.close();
+        }
+    }
+    if (rotated) {
+        logLine("Rotated previous day's log to " + rotatedPath);
+    } else {
+        logLine("Failed to rotate log to " + rotatedPath + " - still appending to " LOG_FILE);
+    }
 
     pruneOldLogs(timeinfo);
 }
@@ -1612,7 +1679,7 @@ String getISO8601Timestamp()
 {
     struct tm timeinfo;
     char buf[25];
-    if (!getLocalTime(&timeinfo, 0)) {
+    if (!localTimeIfSynced(&timeinfo)) {
         return String("unknown");
     }
     strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
@@ -1665,8 +1732,12 @@ String getDeviceId()
 // camera captures several telemetry records between GPS fixes and between uploads, each one
 // should carry whatever position was current *when it was captured*, not whatever's current when
 // the whole backlog finally gets uploaded.
+// sleepSeconds: only for the shutdown record written right before deep sleep (see loop()) - the
+// sleep about to start, so uptimeSeconds / (uptimeSeconds + sleepSeconds) is this wake's duty
+// cycle. -1 (every other record) leaves the field out.
 String buildTelemetryJson(const String &timestamp, const String &deviceId, uint16_t voltageMv, uint16_t solarVoltageMv, uint32_t uptimeSeconds,
-                          double geoLat, double geoLon, const String &geoTimeRecorded, const TelemetryCounts &counts)
+                          double geoLat, double geoLon, const String &geoTimeRecorded, const TelemetryCounts &counts,
+                          int32_t sleepSeconds = -1)
 {
     // ESP32-S3 internal die temperature sensor, not ambient temperature.
     // Named temperatureC (rather than temperature_c) to match the field name used for the
@@ -1686,7 +1757,12 @@ String buildTelemetryJson(const String &timestamp, const String &deviceId, uint1
              deviceId.c_str(), timestamp.c_str(), bootCount, voltageMv, solarVoltageMv, temperatureC, batteryPercent, uptimeSeconds,
              geoLat, geoLon, geoTimeRecorded.c_str(),
              counts.pendingImages, counts.pendingTelemetry);
-    return String(json);
+    String out(json);
+    if (sleepSeconds >= 0) {
+        out.remove(out.length() - 1);   // drop the closing brace
+        out += ",\"sleepSeconds\":" + String(sleepSeconds) + "}";
+    }
+    return out;
 }
 
 void writeTelemetryFile(const DatedPath &datedPath, const String &json)
@@ -1841,6 +1917,79 @@ Client *connectApiClient(ApiConnection &conn, const ParsedUrl &api)
 //
 // contentType: written into the file part's Content-Type header - defaults to "image/jpeg" since
 // that's what every caller before uploadPendingLogs()/uploadPendingCoreDumps() sends.
+// Largest single client.write() handed to the modem on cellular. Each write is one AT+CCHSEND
+// round trip (command, wait for ">", data, wait for "+CCHSEND: 0") - field logs (2026-11-30)
+// showed ~14-17 KB/s with 1 KB writes against the ~46 KB/s a 460800-baud UART can carry, i.e.
+// most of the time went on per-command waiting rather than data. SIMCom don't publish the
+// SIM7670G's CCHSEND maximum, so this starts at SEND_CHUNK_MAX and falls back to SEND_CHUNK_MIN
+// if the modem rejects it (see clientWriteAll()) - a rejected CCHSEND errors before its ">"
+// prompt, so no data has gone out and resending the same bytes smaller is safe.
+#define SEND_CHUNK_MAX 2048
+#define SEND_CHUNK_MIN 1024
+size_t g_sendChunk = SEND_CHUNK_MAX;
+
+// Writes all of buf to client in g_sendChunk pieces. Returns false if any piece can't be sent,
+// after which the connection is in an unknown state and must be dropped. WiFi's client takes any
+// size, so chunking there is harmless.
+bool clientWriteAll(Client &client, const uint8_t *buf, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+        size_t chunk = min(g_sendChunk, len - sent);
+        size_t n = client.write(buf + sent, chunk);
+        if (n == chunk) {
+            sent += n;
+            continue;
+        }
+        if (n == 0 && g_uplink == UPLINK_CELL && g_sendChunk > SEND_CHUNK_MIN && chunk > SEND_CHUNK_MIN) {
+            g_sendChunk = SEND_CHUNK_MIN;
+            logf("Modem rejected a %u-byte send - dropping to %u-byte sends", (unsigned)chunk, (unsigned)g_sendChunk);
+            continue;
+        }
+        logf("Send failed after %u of %u bytes", (unsigned)sent, (unsigned)len);
+        return false;
+    }
+    return true;
+}
+
+bool clientWriteAll(Client &client, const String &text)
+{
+    return clientWriteAll(client, (const uint8_t *)text.c_str(), text.length());
+}
+
+// Logs an API response compactly. A full Telemetry/Image response is ~2 KB of JSON (the saved
+// row plus the whole Device config), and logging every one in full made it most of the SD log -
+// which then had to go back up over LTE in the log upload. On 200 this logs just the status, the
+// saved row's id and the body size (config changes are logged separately by
+// applyDeviceConfigFromApiResponse()); anything else logs the body, capped, since that's when
+// it's actually needed.
+#define API_ERROR_BODY_LOG_MAX 1024
+void logApiResponse(const char *label, int statusCode, const String &body)
+{
+    if (statusCode == 200) {
+        String id = "?";
+        int idx = body.indexOf("\"id\":");
+        if (idx >= 0) {
+            int start = idx + 5;
+            int end = start;
+            while (end < (int)body.length() && isdigit((unsigned char)body[end])) {
+                end++;
+            }
+            if (end > start) {
+                id = body.substring(start, end);
+            }
+        }
+        logf("%s response (status 200): id=%s, %u bytes", label, id.c_str(), (unsigned)body.length());
+        return;
+    }
+    if (body.length() > API_ERROR_BODY_LOG_MAX) {
+        logf("%s response (status %d, %u bytes, first %u shown): %s", label, statusCode, (unsigned)body.length(),
+             (unsigned)API_ERROR_BODY_LOG_MAX, body.substring(0, API_ERROR_BODY_LOG_MAX).c_str());
+    } else {
+        logf("%s response (status %d): %s", label, statusCode, body.c_str());
+    }
+}
+
 int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &endpoint, const std::vector<HttpFormField> &fields,
                        const String &fileFieldName, const String &fileName, File *file, String &responseBody,
                        size_t fileLength = 0, const String &contentType = "image/jpeg")
@@ -1882,23 +2031,44 @@ int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &e
     }
     Client &client = *clientPtr;
 
-    client.printf("POST %s HTTP/1.1\r\n", path.c_str());
-    client.printf("Host: %s\r\n", api.host.c_str());
-    client.printf("Content-Type: multipart/form-data; boundary=%s\r\n", boundary.c_str());
-    client.printf("Content-Length: %u\r\n", (unsigned)contentLength);
-    client.print("Connection: keep-alive\r\n\r\n");
-    client.print(startPart);
+    // Request line, headers and the form fields all go out as one write - on cellular each
+    // separate print() was its own AT+CCHSEND round trip (see SEND_CHUNK_MAX). Any failed write
+    // aborts with the connection dropped: carrying on would leave the server waiting for bytes
+    // that never come, and the next request on a reused connection would be misframed.
+    String head;
+    head.reserve(256 + startPart.length());
+    head += "POST " + path + " HTTP/1.1\r\n";
+    head += "Host: " + api.host + "\r\n";
+    head += "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n";
+    head += "Content-Length: " + String((unsigned)contentLength) + "\r\n";
+    head += "Connection: keep-alive\r\n\r\n";
+    head += startPart;
+    bool writeOk = clientWriteAll(client, head);
 
-    if (file != nullptr) {
-        uint8_t buffer[1024];
+    if (writeOk && file != nullptr) {
+        static uint8_t buffer[SEND_CHUNK_MAX];   // static - too big to want on the loop task's stack
         size_t sent = 0;
-        while (sent < fileLength && file->available()) {
-            size_t len = file->read(buffer, min(sizeof(buffer), fileLength - sent));
-            client.write(buffer, len);
+        while (writeOk && sent < fileLength && file->available()) {
+            size_t len = file->read(buffer, min(g_sendChunk, fileLength - sent));
+            if (len == 0) {
+                break;
+            }
+            writeOk = clientWriteAll(client, buffer, len);
             sent += len;
         }
+        if (writeOk && sent < fileLength) {
+            logf("File ended after %u of %u bytes", (unsigned)sent, (unsigned)fileLength);
+            writeOk = false;
+        }
     }
-    client.print(endPart);
+    if (writeOk) {
+        writeOk = clientWriteAll(client, endPart);
+    }
+    if (!writeOk) {
+        closeApiConnection(conn);
+        conn.isOpen = false;
+        return 0;
+    }
 
     uint32_t start = millis();
     int statusCode = 0;
@@ -2181,13 +2351,18 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
         // key) for telemetry files backlogged from before geo tracking was added; geoTimeRecorded
         // needs an explicit isNull() guard, same as uptimeSeconds above, since .as<String>() on a
         // missing key would otherwise post the literal string "null".
+        // sleep_s is only on the shutdown record (see buildTelemetryJson()'s sleepSeconds).
+        char sleepPart[32] = "";
+        if (!doc["sleepSeconds"].isNull()) {
+            snprintf(sleepPart, sizeof(sleepPart), ",\"sleep_s\":%ld", doc["sleepSeconds"].as<long>());
+        }
         char status[256];
         snprintf(status, sizeof(status),
                  "{\"boot_count\":%d,\"voltage_mv\":%u,\"solar_voltage_mv\":%u,"
-                 "\"geo.lat\":%.6f,\"geo.lon\":%.6f,\"geo.time-recorded\":\"%s\"}",
+                 "\"geo.lat\":%.6f,\"geo.lon\":%.6f,\"geo.time-recorded\":\"%s\"%s}",
                  doc["boot_count"].as<int>(), doc["voltage_mv"].as<unsigned>(), doc["solar_voltage_mv"].as<unsigned>(),
                  doc["geoLat"].as<double>(), doc["geoLon"].as<double>(),
-                 doc["geoTimeRecorded"].isNull() ? "" : doc["geoTimeRecorded"].as<String>().c_str());
+                 doc["geoTimeRecorded"].isNull() ? "" : doc["geoTimeRecorded"].as<String>().c_str(), sleepPart);
 
         std::vector<HttpFormField> fields = {
             {"SerialNumber", deviceId},
@@ -2212,7 +2387,7 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
         String responseBody;
         int statusCode = postMultipartForm(conn, config.apiUrl, "Telemetry", fields, "", "", nullptr, responseBody);
 
-        logf("Telemetry response (status %d): %s", statusCode, responseBody.c_str());
+        logApiResponse("Telemetry", statusCode, responseBody);
 
         if (statusCode == 200) {
             SD.remove(filePath);
@@ -2360,7 +2535,7 @@ bool uploadPendingImages(const String &deviceId, TelemetryCounts &counts, Device
         int statusCode = postMultipartForm(conn, config.apiUrl, "Image", fields, "File", fileBaseName(filePath), &file, responseBody);
         file.close();
 
-        logf("Image response (status %d): %s", statusCode, responseBody.c_str());
+        logApiResponse("Image", statusCode, responseBody);
 
         if (statusCode == 200) {
             SD.remove(filePath);
@@ -2428,7 +2603,7 @@ void uploadPendingCoreDumps(const String &deviceId, DeviceConfig &config, bool u
                                             &file, responseBody, fileSize, "application/octet-stream");
         file.close();
 
-        logf("Core dump upload response (status %d): %s", statusCode, responseBody.c_str());
+        logApiResponse("Core dump upload", statusCode, responseBody);
 
         if (statusCode == 200) {
             SD.remove(filePath);
@@ -2485,7 +2660,7 @@ LogUploadState readLogUploadState()
     // the end of whatever's already in today's log rather than re-uploading this unit's whole
     // history the first time it runs.
     struct tm timeinfo;
-    if (getLocalTime(&timeinfo, 0)) {
+    if (localTimeIfSynced(&timeinfo)) {
         char today[11];
         strftime(today, sizeof(today), "%Y-%m-%d", &timeinfo);
         state.date = String(today);
@@ -2554,7 +2729,7 @@ void uploadPendingLogs(const String &deviceId, DeviceConfig &config, bool uplink
 
     struct tm timeinfo;
     char today[11] = "";
-    if (getLocalTime(&timeinfo, 0)) {
+    if (localTimeIfSynced(&timeinfo)) {
         strftime(today, sizeof(today), "%Y-%m-%d", &timeinfo);
     }
 
@@ -2825,14 +3000,27 @@ uint32_t computeSleepSeconds(const DeviceConfig &config)
     // Floored by battery level - see applyLowBatteryIntervalFloor() - so a low battery still gets
     // captures/telemetry, just less often, rather than running at the configured interval right
     // down to BATTERY_VOLTAGE_LOW.
-    uint32_t intervalS = applyLowBatteryIntervalFloor(config.cameraIntervalS, get_battery_percent(get_battery_voltage()));
+    //
+    // Daytime wake interval: the shorter of cameraIntervalS and autoSyncPeriodS, so a sync period
+    // below the photo interval gives sync-only wakes in between (see captureDueNow()) - and cut
+    // short to land on the next capture's due time, so photos stay on their own interval rather
+    // than whenever a sync wake happens to fall. An autoSyncPeriodS of 0 is ignored.
+    uint32_t wakeIntervalS = config.cameraIntervalS;
+    if (config.autoSyncPeriodS > 0 && config.autoSyncPeriodS < wakeIntervalS) {
+        wakeIntervalS = config.autoSyncPeriodS;
+    }
+    uint32_t intervalS = applyLowBatteryIntervalFloor(wakeIntervalS, get_battery_percent(get_battery_voltage()));
+    uint32_t untilCaptureS = secondsUntilNextCapture();
+    if (untilCaptureS < intervalS) {
+        intervalS = untilCaptureS > 0 ? untilCaptureS : 1;
+    }
 
     if (!config.sleepDuringNight) {
         return intervalS;
     }
 
     struct tm timeinfo;
-    if (!getLocalTime(&timeinfo, 0)) {
+    if (!localTimeIfSynced(&timeinfo)) {
         // No synced clock to judge the working-day window from - fall back to the regular interval
         return intervalS;
     }
@@ -3843,6 +4031,56 @@ bool initCamera(bool nightLongExposure)
 // already powered and initialised (see runWakeCycle()) - never touches camera power/init itself.
 // Returns the DatedPath used for this capture - runWakeCycle()'s first telemetry snapshot reuses
 // it so that snapshot lines up with the image it accompanies, same as before this was factored out.
+// Wakes can come more often than captures: the board wakes every min(cameraIntervalS,
+// autoSyncPeriodS) (see computeSleepSeconds()), so e.g. photos every 15 min with a sync - telemetry
+// out, config back - every minute, which lets a config change (shorter interval, support mode)
+// take effect within a minute instead of waiting out the photo interval.
+#define CAPTURE_EARLY_TOLERANCE_S 5   // a wake this close before the due time counts as on time (RTC wake jitter)
+#define SYNC_EARLY_TOLERANCE_S    5   // same idea for autoSyncPeriodS - see runWakeCycle()'s needsSync
+
+// The photo interval actually in force - cameraIntervalS, floored at low battery the same way
+// the wake interval is (see applyLowBatteryIntervalFloor()).
+uint32_t effectiveCaptureIntervalS()
+{
+    return applyLowBatteryIntervalFloor(deviceConfig.cameraIntervalS, get_battery_percent(get_battery_voltage()));
+}
+
+// Seconds until the next capture is due - 0 if due now (or no capture yet this power-up, or the
+// clock has gone backwards past the last one, e.g. a correcting sync).
+uint32_t secondsUntilNextCapture()
+{
+    if (lastCaptureSlotUtc == 0) {
+        return 0;
+    }
+    time_t now = time(nullptr);
+    if (now < lastCaptureSlotUtc) {
+        return 0;
+    }
+    time_t due = lastCaptureSlotUtc + (time_t)effectiveCaptureIntervalS();
+    return now + CAPTURE_EARLY_TOLERANCE_S >= due ? 0 : (uint32_t)(due - now);
+}
+
+bool captureDueNow()
+{
+    return secondsUntilNextCapture() == 0;
+}
+
+// Called by capturePhoto() - advances the grid by one interval if this capture is within an
+// interval of its due time, otherwise (first capture, long gap, clock jump) restarts it from now.
+void recordCaptureSlot()
+{
+    time_t now = time(nullptr);
+    uint32_t intervalS = effectiveCaptureIntervalS();
+    if (lastCaptureSlotUtc != 0 && now >= lastCaptureSlotUtc) {
+        time_t due = lastCaptureSlotUtc + (time_t)intervalS;
+        if (now + CAPTURE_EARLY_TOLERANCE_S >= due && now < due + (time_t)intervalS) {
+            lastCaptureSlotUtc = due;
+            return;
+        }
+    }
+    lastCaptureSlotUtc = now;
+}
+
 DatedPath capturePhoto(TelemetryCounts &counts)
 {
     // The first frame(s) out of a freshly (re)started sensor are usually still mid-convergence on
@@ -3922,6 +4160,7 @@ DatedPath capturePhoto(TelemetryCounts &counts)
     // connect work in between allows - see captureIfDueDuringUpload() and loop()'s support-mode
     // delay, which schedule off this instead of just delaying a flat cameraIntervalS every time.
     nextCaptureDueMs = millis() + deviceConfig.cameraIntervalS * 1000UL;
+    recordCaptureSlot();
 
     return datedPath;
 }
@@ -3952,6 +4191,13 @@ void captureIfDueDuringUpload(TelemetryCounts &counts, bool nightCheckin)
 
     // Unsigned-subtraction "is it due" check - tolerates millis() wrapping every ~49 days, unlike
     // a direct millis() >= nextCaptureDueMs comparison.
+    // On a sync-only wake (no capture due when it started - see runWakeCycle()) the camera was
+    // never initialised, and bringing it up mid-upload risks the PSRAM fragmentation failure
+    // described at maybeRunSetupApWindow(). Leave it: the next wake's sleep is cut short to the
+    // capture's due time (see computeSleepSeconds()), so it's only late by this wake's overrun.
+    if (esp_camera_sensor_get() == nullptr) {
+        return;
+    }
     if ((int32_t)(millis() - nextCaptureDueMs) >= 0) {
         logLine("Upload running long - interleaving a capture to keep to cameraIntervalS");
         capturePhoto(counts);
@@ -4043,10 +4289,12 @@ void runWakeCycle()
     // waiting out autoSyncPeriodS - the capture itself still happens either way. Gated on a synced
     // clock (same as computeSleepSeconds()), since isOutsideWorkingHours() is only meaningful then.
     struct tm nightCheckTm;
-    bool nightCheckin = deviceConfig.sleepDuringNight && getLocalTime(&nightCheckTm, 0)
+    bool nightCheckin = deviceConfig.sleepDuringNight && localTimeIfSynced(&nightCheckTm)
                           && isOutsideWorkingHours(now, deviceConfig);
 
-    bool needsSync = (lastSyncTime == 0) || (now < lastSyncTime) || (now - lastSyncTime >= deviceConfig.autoSyncPeriodS)
+    // SYNC_EARLY_TOLERANCE_S: the sleep is sized to autoSyncPeriodS (see computeSleepSeconds()), so
+    // a wake landing a second or two short of it must still count as due.
+    bool needsSync = (lastSyncTime == 0) || (now < lastSyncTime) || (now - lastSyncTime + SYNC_EARLY_TOLERANCE_S >= (time_t)deviceConfig.autoSyncPeriodS)
                       || readForceSyncFlag() || deviceConfig.supportMode || nightCheckin;
 
     // didConnectWiFi is really "reached the internet AND got synced time this cycle" - it gates
@@ -4113,14 +4361,27 @@ void runWakeCycle()
     //
     // Skipped if maybeRunSetupApWindow() already brought the camera up this boot - see its comment
     // for why it isn't torn down and re-initialised here.
-    if (esp_camera_sensor_get() == nullptr && !initCamera(wantNightLongExposure())) {
-        return;
-    }
+    //
+    // Decided here, after the sync, since a first sync can move the clock a long way. A night
+    // check-in always captures (that's what it's for - see computeSleepSeconds()). A sync-only
+    // wake (see secondsUntilNextCapture()) never powers the camera up at all.
+    bool captureThisWake = nightCheckin || captureDueNow();
+    DatedPath datedPath;
+    if (captureThisWake) {
+        if (esp_camera_sensor_get() == nullptr && !initCamera(wantNightLongExposure())) {
+            return;
+        }
 
-    // See capturePhoto() - grabs the warmed-up frame, writes it to CAMERA_DIR, and schedules
-    // nextCaptureDueMs off this capture's own timestamp for captureIfDueDuringUpload()/loop() to
-    // use, in support mode.
-    DatedPath datedPath = capturePhoto(counts);
+        // See capturePhoto() - grabs the warmed-up frame, writes it to CAMERA_DIR, and schedules
+        // nextCaptureDueMs off this capture's own timestamp for captureIfDueDuringUpload()/loop() to
+        // use, in support mode.
+        datedPath = capturePhoto(counts);
+    } else {
+        uint32_t untilCaptureS = secondsUntilNextCapture();
+        logf("No capture due for %u s - sync-only wake", untilCaptureS);
+        nextCaptureDueMs = millis() + untilCaptureS * 1000UL;
+        datedPath = getDatedPath();
+    }
 
     // Only actually powers on the modem and takes a fix once deviceConfig.geoIntervalS has
     // elapsed since the last one - see updateGeoLocationIfDue(). Checked here (after the photo,
@@ -4143,32 +4404,14 @@ void runWakeCycle()
 
     bool telemetryBacklogExcessive = uploadPendingTelemetry(deviceId, counts, deviceConfig, nightCheckin);
 
-    // A second telemetry snapshot, captured after uploading telemetry (and any GPS fix) have finished -
-    // comparing its uptimeSeconds/timestamp against the first snapshot's (written before any of
-    // that work started) is a quick way to see how long this cycle's upload/GPS work actually
-    // took, without having to comb through the serial log for it. Uses its own fresh DatedPath
-    // (rather than reusing `datedPath` from the photo capture above) since it's genuinely being
-    // captured later - that's the point of it.
-    DatedPath secondDatedPath = getDatedPath();
-    counts.pendingTelemetry++;
-    String telemetryJson2 = buildTelemetryJson(getTelemetryTimestamp(), deviceId, get_battery_voltage(), get_solar_voltage(),
-                                                (uint32_t)(millis() / 1000),
-                                                deviceConfig.geoLat, deviceConfig.geoLon, deviceConfig.geoTimeRecorded, counts);
-
-    writeTelemetryFile(secondDatedPath, telemetryJson2);
+    // (There used to be second and third snapshots here, after the telemetry and image uploads.
+    // Replaced by one shutdown record written right before deep sleep - see loop() - whose
+    // uptimeSeconds covers the whole wake, including the upload and teardown time these missed.)
 
     bool imagesBacklogExcessive = uploadPendingImages(deviceId, counts, deviceConfig, nightCheckin);
 
-    // A third telemetry snapshot, captured after imagery uploads have finished -
-    DatedPath thirdDatedPath = getDatedPath();
-    counts.pendingTelemetry++;
-    String telemetryJson3 = buildTelemetryJson(getTelemetryTimestamp(), deviceId, get_battery_voltage(), get_solar_voltage(),
-                                                (uint32_t)(millis() / 1000),
-                                                deviceConfig.geoLat, deviceConfig.geoLon, deviceConfig.geoTimeRecorded, counts);
-    writeTelemetryFile(thirdDatedPath, telemetryJson3);
-
     // Pushes any core dump (see checkAndLogCoreDump()) and any not-yet-sent log lines - including
-    // the three telemetry snapshots and everything else logged so far this cycle - up to the API
+    // this cycle's telemetry record and everything else logged so far - up to the API
     // while the uplink is still open, right before it gets torn down below. Deliberately after all
     // the telemetry/image upload work above rather than before it: those are the reason this
     // firmware exists, log delivery is a debugging nicety that shouldn't delay or crowd them out.
@@ -4702,17 +4945,8 @@ void runSetupApWindow()
         delay(10);
     }
 
-    // One more telemetry point, queued for the next wake's upload same as any other pending
-    // record (nothing to upload it to right now - this is softAP, not a route to the internet) -
-    // so the eventual upload shows uptimeSeconds covering the setup window too, not just
-    // whatever runWakeCycle() had already captured before it ever opened.
-    TelemetryCounts counts = readCounts();
-    counts.pendingTelemetry++;
-    String finalTelemetryJson = buildTelemetryJson(getTelemetryTimestamp(), getDeviceId(), get_battery_voltage(), get_solar_voltage(),
-                                                    (uint32_t)(millis() / 1000),
-                                                    deviceConfig.geoLat, deviceConfig.geoLon, deviceConfig.geoTimeRecorded, counts);
-    writeTelemetryFile(getDatedPath(), finalTelemetryJson);
-    writeCounts(counts);
+    // (No telemetry record here any more - the shutdown record written right before deep sleep
+    // (see loop()) has an uptimeSeconds that already covers this window.)
 
     server.close();
 #if SETUP_AP_ENABLE_BLE_ADVERTISING
@@ -4834,6 +5068,20 @@ void loop()
     // just ran for minutes on its own, so skip the normal wait on top of that and make the next
     // boot (and its own setup window, while the budget lasts) available almost immediately instead.
     uint32_t sleepSeconds = (bootCount <= SETUP_AP_MAX_BOOT_COUNT) ? SETUP_AP_NEXT_BOOT_DELAY_S : computeSleepSeconds(deviceConfig);
+    // Shutdown record - the last thing before deep sleep, after the camera, WiFi and modem are all
+    // off, so voltage_mv is the resting battery and uptimeSeconds is this whole wake's awake time
+    // (setup window, sync, capture, uploads, teardown). With sleepSeconds alongside, each wake's
+    // duty cycle and charge used can be worked out on the server. Uploaded on the next sync, like
+    // any other pending record.
+    {
+        TelemetryCounts counts = readCounts();
+        counts.pendingTelemetry++;
+        writeTelemetryFile(getDatedPath(),
+                           buildTelemetryJson(getTelemetryTimestamp(), getDeviceId(), get_battery_voltage(), get_solar_voltage(),
+                                              (uint32_t)(millis() / 1000), deviceConfig.geoLat, deviceConfig.geoLon,
+                                              deviceConfig.geoTimeRecorded, counts, (int32_t)sleepSeconds));
+        writeCounts(counts);
+    }
     logf("Enter esp32 goto deepsleep for %u seconds!", sleepSeconds);
     esp_sleep_enable_timer_wakeup((uint64_t)sleepSeconds * uS_TO_S_FACTOR);
     delay(200);
