@@ -128,7 +128,12 @@
 #define LOG_UPLOAD_STATE_FILE    "/logs/log_upload_state.txt"  // "<date>,<bytes already pushed>" - see uploadPendingLogs()
 #define TELEMETRY_BATCH_SCRATCH_FILE "/telemetry/batch.tmp" // JSON array staged for one api/Telemetry/Batch POST - see uploadPendingTelemetry(). Outside TELEMETRY_DIR so it's never mistaken for a pending record
 #define TELEMETRY_BATCH_RECORDS  50     // Records per api/Telemetry/Batch POST (~300 bytes each); the API takes up to 500
-#define LOG_UPLOAD_SCRATCH_FILE  "/logs/log_chunk.tmp"    // Staging copy of the chunk currently being uploaded - see uploadPendingLogs()
+#define LOG_UPLOAD_SCRATCH_FILE  "/logs/log_chunk.tmp"
+// Log uploads happen on a full sync only when one of these says so (see uploadPendingLogs()):
+// this long since the last one, this much waiting, support mode, a core dump just went up, or the
+// first sync since power-on. Otherwise the new lines wait for a later sync.
+#define LOG_UPLOAD_MIN_INTERVAL_S 3600
+#define LOG_UPLOAD_MIN_BYTES      (64 * 1024)    // Staging copy of the chunk currently being uploaded - see uploadPendingLogs()
 
 // A temporary local WiFi hotspot + status/photo web page - see runSetupApWindow() - so an
 // installer can confirm the camera's working right after power-on with zero cellular/internet
@@ -347,6 +352,10 @@ RTC_DATA_ATTR time_t lastCaptureSlotUtc = 0;
 // applyDeviceConfigFromApiResponse()), for configCheckDue(). RTC memory: lost on power-on,
 // which just makes the first wake after check straight away.
 RTC_DATA_ATTR time_t lastConfigCheckUtc = 0;
+
+// When the log last went up - see LOG_UPLOAD_MIN_INTERVAL_S. RTC: 0 after power-on, so the first
+// sync after one always sends the log (usually the most interesting bit).
+RTC_DATA_ATTR time_t lastLogUploadUtc = 0;
 RTC_DATA_ATTR int gpsBackoffSkipsRemaining = 0;
 RTC_DATA_ATTR int gpsClockConsecutiveFailures = 0;
 RTC_DATA_ATTR int gpsClockBackoffSkipsRemaining = 0;
@@ -563,6 +572,17 @@ struct ApiConnection {
     bool https = false;
     bool isOpen = false;
 };
+
+// The one API connection for the whole wake - telemetry, images, core dumps, logs and the config
+// check all go over it, so a full sync pays one TCP+TLS handshake (~4-5 s on LTE) instead of one
+// per upload type, as it did when each function kept its own. Global rather than on the stack -
+// gsmClient carries a ~2 KB RX FIFO. Closed once at the end of runWakeCycle(), before the modem
+// is torn down (closing a cellular client needs the modem still answering AT).
+ApiConnection g_apiConn;
+
+// Set when uploadPendingCoreDumps() gets one through this wake - see uploadPendingLogs(), which
+// always sends the log then, since it's the context for the crash.
+bool g_coreDumpUploadedThisWake = false;
 
 // Guards the file-write half of logLine()/logf() - false until setupSD() confirms the card is
 // mounted and LOG_DIR exists. Serial output happens either way, so nothing is lost before then.
@@ -1862,6 +1882,7 @@ void closeApiConnection(ApiConnection &conn)
     if (conn.gsmClientInited) {
         conn.gsmClient.stop();
     }
+    conn.isOpen = false;
 }
 
 // Returns a Client& already connected to api.host:api.port - reusing conn's existing connection
@@ -2426,11 +2447,8 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
     // gets used, right back to the bug this replaced.
     uint32_t excessiveTelemetryThreshold = std::max(telemetryBatchLimit, expectedTelemetry * 5);
 
-    // Reused across every request below (see ApiConnection/connectApiClient()) rather than
-    // opening a fresh TCP+TLS connection per record. static so the ~2 KB modem RX FIFO inside
-    // gsmClient doesn't land on the (limited) loop-task stack - the two upload functions never
-    // run concurrently, and connectApiClient() re-validates the connection on entry anyway.
-    static ApiConnection conn;
+    // Shared with every other API call this wake - see g_apiConn.
+    ApiConnection &conn = g_apiConn;
 
     int filesRemoved = 0;   // uploaded, empty, or unparseable - anything gone from disk afterwards
     int filesUploaded = 0;
@@ -2605,7 +2623,6 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
     // authoritative scan of what's really pending, so this is the natural place to correct that
     // drift, without needing a second scan just to do it.
     counts.pendingTelemetry = (int)filePaths.size() - filesRemoved;
-    closeApiConnection(conn);
     return backlogExcessive;
 }
 
@@ -2646,10 +2663,8 @@ bool uploadPendingImages(const String &deviceId, TelemetryCounts &counts, Device
     // deliberately-widened night cap ever gets used.
     uint32_t excessiveImagesThreshold = std::max(imageBatchLimit, expectedImages * 5);
 
-    // Reused across every request below (see ApiConnection/connectApiClient()) rather than
-    // opening a fresh TCP+TLS connection per image. static - see the matching note in
-    // uploadPendingTelemetry().
-    static ApiConnection conn;
+    // Shared with every other API call this wake - see g_apiConn.
+    ApiConnection &conn = g_apiConn;
 
     int filesRemoved = 0;   // uploaded or empty - anything gone from disk afterwards
     int filesUploaded = 0;
@@ -2734,7 +2749,6 @@ bool uploadPendingImages(const String &deviceId, TelemetryCounts &counts, Device
     // See the matching comment in uploadPendingTelemetry() - reconciles counts.pendingImages
     // against the authoritative scan above rather than trusting the cheap ++/-- bookkeeping.
     counts.pendingImages = (int)filePaths.size() - filesRemoved;
-    closeApiConnection(conn);
     return backlogExcessive;
 }
 
@@ -2759,7 +2773,7 @@ void uploadPendingCoreDumps(const String &deviceId, DeviceConfig &config, bool u
         return;
     }
 
-    static ApiConnection conn;
+    ApiConnection &conn = g_apiConn;   // shared - see g_apiConn
 
     for (const String &filePath : filePaths) {
         File file = SD.open(filePath, "r");
@@ -2789,14 +2803,13 @@ void uploadPendingCoreDumps(const String &deviceId, DeviceConfig &config, bool u
 
         if (statusCode == 200) {
             SD.remove(filePath);
+            g_coreDumpUploadedThisWake = true;
             logf("Uploaded and deleted %s", filePath.c_str());
         } else {
             logf("Failed to upload %s (status %d), will retry next time", filePath.c_str(), statusCode);
             break;   // same reasoning as uploadPendingImages() - leave the rest queued rather than risk reordering
         }
     }
-
-    closeApiConnection(conn);
 }
 
 // How far into a given calendar day's log content uploadPendingLogs() has already pushed to the
@@ -2826,7 +2839,6 @@ LogUploadState readLogUploadState()
         if (comma > 0) {
             state.date = line.substring(0, comma);
             state.offset = (size_t)line.substring(comma + 1).toInt();
-            logf("Log upload state: read \"%s\" from %s", line.c_str(), LOG_UPLOAD_STATE_FILE);
             return state;
         }
         // Temporary - pinning down why this file never seems to advance. Malformed content is
@@ -2948,12 +2960,22 @@ void uploadPendingLogs(const String &deviceId, DeviceConfig &config, bool uplink
     size_t available = fileSize - state.offset;
     size_t toSend = available < maxChunkBytes ? available : maxChunkBytes;
 
-    // Temporary - pinning down why toSend keeps landing at 0. Cheap (one line, once per cycle),
-    // leaving it in doesn't hurt anything even once this is diagnosed.
-    logf("Log upload: date=%s offset=%u fileSize=%u toSend=%u", state.date.c_str(),
-         (unsigned)state.offset, (unsigned)fileSize, (unsigned)toSend);
+    // Throttle - see LOG_UPLOAD_MIN_INTERVAL_S. A short autoSyncPeriodS used to mean a log POST
+    // (and, before g_apiConn, its own TLS handshake) every sync for a few KB of new lines.
+    time_t nowUtc = time(nullptr);
+    bool logUploadDue = deviceConfig.supportMode || g_coreDumpUploadedThisWake
+                        || available >= LOG_UPLOAD_MIN_BYTES || lastLogUploadUtc == 0
+                        || nowUtc < lastLogUploadUtc || nowUtc - lastLogUploadUtc >= LOG_UPLOAD_MIN_INTERVAL_S;
+    if (toSend > 0 && !logUploadDue) {
+        logf("Log upload: %u bytes waiting, next upload in %ld s (or at %u bytes)", (unsigned)available,
+             (long)(LOG_UPLOAD_MIN_INTERVAL_S - (nowUtc - lastLogUploadUtc)), (unsigned)LOG_UPLOAD_MIN_BYTES);
+        toSend = 0;
+    }
 
     if (toSend > 0) {
+        logf("Log upload: sending %u bytes of %s from offset %u (file %u bytes)", (unsigned)toSend,
+             state.date.c_str(), (unsigned)state.offset, (unsigned)fileSize);
+
         // Copied to a scratch file rather than streamed straight from `source`: when isToday,
         // source IS LOG_FILE, and postMultipartForm() calls logf() internally (its "POST ..."
         // line) partway through - which would open a second, concurrent handle on that same file
@@ -2995,17 +3017,16 @@ void uploadPendingLogs(const String &deviceId, DeviceConfig &config, bool uplink
                     {"Offset", String((uint32_t)state.offset)},
                 };
 
-                static ApiConnection conn;
                 String responseBody;
-                int statusCode = postMultipartForm(conn, config.apiUrl, "Log", fields, "File", state.date + ".log",
+                int statusCode = postMultipartForm(g_apiConn, config.apiUrl, "Log", fields, "File", state.date + ".log",
                                                     &chunkFile, responseBody, toSend, "text/plain");
-                closeApiConnection(conn);
                 chunkFile.close();
                 SD.remove(LOG_UPLOAD_SCRATCH_FILE);
 
                 if (statusCode == 200) {
                     state.offset += toSend;
                     writeLogUploadState(state);
+                    lastLogUploadUtc = time(nullptr);
                 } else {
                     logf("Log upload failed (status %d), will retry next time", statusCode);
                 }
@@ -4431,10 +4452,9 @@ void checkConfigOnly(const String &deviceId, DeviceConfig &config)
         logLine("Config check: uplink down, skipping");
         return;
     }
-    static ApiConnection conn;
     String responseBody;
-    int statusCode = getApi(conn, config.apiUrl, "Devices/Config?serialNumber=" + deviceId, responseBody);
-    closeApiConnection(conn);
+    int statusCode = getApi(g_apiConn, config.apiUrl, "Devices/Config?serialNumber=" + deviceId, responseBody);
+    closeApiConnection(g_apiConn);   // nothing else goes over it on a config-check wake
     logApiResponse("Config check", statusCode, responseBody);
     if (statusCode == 200) {
         applyDeviceConfigFromApiResponse(responseBody, config);
@@ -4683,6 +4703,10 @@ void runWakeCycle()
     // Power the modem down - it may have been brought up for GPS (updateGeoLocationIfDue) and/or
     // the cellular uplink (cellularConnect). No-op if it was never powered on this cycle. It's a
     // separate power domain from the ESP32, so skipping this leaves it draining through deep sleep.
+    // The one close for the shared connection (see g_apiConn) - before the modem goes down.
+    closeApiConnection(g_apiConn);
+    g_coreDumpUploadedThisWake = false;   // support mode re-runs this without a reboot
+
     if (g_uplink == UPLINK_CELL) {
         modem.gprsDisconnect();
     }
