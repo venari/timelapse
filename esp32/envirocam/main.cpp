@@ -126,6 +126,8 @@
 
 #define COREDUMP_DIR             "/logs/coredumps"       // Core dumps extracted from flash, pending upload - see checkAndLogCoreDump()/uploadPendingCoreDumps()
 #define LOG_UPLOAD_STATE_FILE    "/logs/log_upload_state.txt"  // "<date>,<bytes already pushed>" - see uploadPendingLogs()
+#define TELEMETRY_BATCH_SCRATCH_FILE "/telemetry/batch.tmp" // JSON array staged for one api/Telemetry/Batch POST - see uploadPendingTelemetry(). Outside TELEMETRY_DIR so it's never mistaken for a pending record
+#define TELEMETRY_BATCH_RECORDS  50     // Records per api/Telemetry/Batch POST (~300 bytes each); the API takes up to 500
 #define LOG_UPLOAD_SCRATCH_FILE  "/logs/log_chunk.tmp"    // Staging copy of the chunk currently being uploaded - see uploadPendingLogs()
 
 // A temporary local WiFi hotspot + status/photo web page - see runSetupApWindow() - so an
@@ -555,7 +557,7 @@ struct ApiConnection {
 // mounted and LOG_DIR exists. Serial output happens either way, so nothing is lost before then.
 bool sdReady = false;
 
-// Use instead of Arduino's localTimeIfSynced(&tm). With a 0 ms timeout that function is racy: it
+// Use instead of Arduino's getLocalTime(&tm, 0). With a 0 ms timeout that function is racy: it
 // takes start = millis() and then loops while (millis() - start) <= 0, so if the millisecond ticks
 // over between those two reads the loop body never runs and it returns false even though the
 // clock is set. Seen in the field as log lines stamped "unsynced" in the middle of a synced
@@ -1968,6 +1970,14 @@ void logApiResponse(const char *label, int statusCode, const String &body)
 {
     if (statusCode == 200) {
         String id = "?";
+        // A batch response ({"accepted":N,"device":{...}}) has no row id of its own - the first
+        // "id" in it is the device's, so report the count instead.
+        int acceptedIdx = body.indexOf("\"accepted\":");
+        if (acceptedIdx >= 0) {
+            logf("%s response (status 200): accepted=%ld, %u bytes", label, body.substring(acceptedIdx + 11).toInt(),
+                 (unsigned)body.length());
+            return;
+        }
         int idx = body.indexOf("\"id\":");
         if (idx >= 0) {
             int start = idx + 5;
@@ -2245,6 +2255,94 @@ uint32_t expectedImagesPerSync(const DeviceConfig &config, bool nightCheckin)
 // nightCheckin: see NIGHT_CHECKIN_UPLOAD_BATCH_MULTIPLIER - widens the flat per-cycle batch cap
 // below on overnight check-in wakes, which have far more slack to drain a backlog than a normal
 // daytime wake does.
+// Reads one pending telemetry file into doc. Returns false - having already deleted the file and
+// counted it in filesRemoved - for an empty, unparseable or undated record, which can never upload.
+bool loadTelemetryRecord(const String &filePath, DynamicJsonDocument &doc, int &filesRemoved)
+{
+    File file = SD.open(filePath, "r");
+    if (!file) {
+        return false;
+    }
+
+    if (file.size() == 0) {
+        logLine("Empty file - deleting " + filePath);
+        file.close();
+        SD.remove(filePath);
+        filesRemoved++;
+        return false;
+    }
+
+    DeserializationError err = deserializeJson(doc, file);
+    file.close();
+
+    if (err) {
+        logf("Failed to parse %s: %s - discarding", filePath.c_str(), err.c_str());
+        SD.remove(filePath);
+        filesRemoved++;
+        return false;
+    }
+
+    // Only expected from earlier firmware, which wrote "unknown" here if the clock wasn't
+    // synced yet at capture time (unsynced telemetry now goes to UNSYNCED_TELEMETRY_DIR
+    // instead, never here). The API rejects that outright and there's no time to recover, so
+    // discard it rather than let it fail (and block every older record behind it, since
+    // uploads run most-recent-first) every single cycle.
+    if (doc["timestamp"].as<String>() == "unknown") {
+        logLine("Unknown capture time - deleting " + filePath);
+        SD.remove(filePath);
+        filesRemoved++;
+        return false;
+    }
+    return true;
+}
+
+// Packs the fields that don't have a place of their own in TelemetryPostModel into
+// Status, the same way the Pi's saveTelemetry.py packs PiJuice detail in there. geo.lat/
+// geo.lon/geo.time-recorded come from THIS record's own geoLat/geoLon/geoTimeRecorded
+// (see buildTelemetryJson()) rather than the live `config` - a moving camera can capture
+// several telemetry records between GPS fixes and between uploads, so each one needs to
+// report the position it actually had at capture time, not whatever's current by the
+// time the backlog gets uploaded.
+// geoLat/geoLon fall back to 0 automatically (ArduinoJson's .as<double>() on a missing
+// key) for telemetry files backlogged from before geo tracking was added; geoTimeRecorded
+// needs an explicit isNull() guard, since .as<String>() on a missing key would otherwise
+// post the literal string "null". sleep_s is only on the shutdown record (see
+// buildTelemetryJson()'s sleepSeconds).
+String buildTelemetryStatus(const DynamicJsonDocument &doc)
+{
+    char sleepPart[32] = "";
+    if (!doc["sleepSeconds"].isNull()) {
+        snprintf(sleepPart, sizeof(sleepPart), ",\"sleep_s\":%ld", doc["sleepSeconds"].as<long>());
+    }
+    char status[256];
+    snprintf(status, sizeof(status),
+             "{\"boot_count\":%d,\"voltage_mv\":%u,\"solar_voltage_mv\":%u,"
+             "\"geo.lat\":%.6f,\"geo.lon\":%.6f,\"geo.time-recorded\":\"%s\"%s}",
+             doc["boot_count"].as<int>(), doc["voltage_mv"].as<unsigned>(), doc["solar_voltage_mv"].as<unsigned>(),
+             doc["geoLat"].as<double>(), doc["geoLon"].as<double>(),
+             doc["geoTimeRecorded"].isNull() ? "" : doc["geoTimeRecorded"].as<String>().c_str(), sleepPart);
+    return String(status);
+}
+
+// Writes one record, as api/Telemetry/Batch expects it (see TelemetryBatchRecord in the API),
+// onto the end of the batch file. Same values as the single-record form fields below.
+void writeBatchRecord(File &out, const DynamicJsonDocument &doc, bool first)
+{
+    StaticJsonDocument<512> rec;
+    rec["Timestamp"] = doc["timestamp"].as<String>();
+    // Rounded defensively - older backlog files may hold a decimal; TemperatureC is an int column.
+    rec["TemperatureC"] = (int)lroundf(doc["temperatureC"].as<float>());
+    rec["BatteryPercent"] = doc["batteryPercent"].as<int>();
+    rec["Status"] = buildTelemetryStatus(doc);
+    rec["UptimeSeconds"] = doc["uptimeSeconds"].isNull() ? 0 : doc["uptimeSeconds"].as<long>();
+    rec["PendingImages"] = doc["pendingImages"].as<int>();
+    rec["PendingTelemetry"] = doc["pendingTelemetry"].as<int>();
+    if (!first) {
+        out.print(',');
+    }
+    serializeJson(rec, out);
+}
+
 bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, DeviceConfig &config, bool nightCheckin)
 {
     if (!uplinkConnected()) {
@@ -2260,10 +2358,10 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
     listFilesRecursive(TELEMETRY_DIR, filePaths);
     std::sort(filePaths.rbegin(), filePaths.rend());
 
-    // *3 since three telemetry snapshots get written per capture cycle (see setup()). At night
-    // this correctly collapses to 3 (see expectedImagesPerSync()'s nightCheckin case) rather than
-    // the daytime cameraIntervalS/autoSyncPeriodS ratio.
-    uint32_t expectedTelemetry = expectedImagesPerSync(config, nightCheckin) * 3;
+    // *2 since every wake writes two records - one at the start of its work and the shutdown
+    // record (see loop()). At night this collapses to 2 (see expectedImagesPerSync()'s
+    // nightCheckin case) rather than the daytime cameraIntervalS/autoSyncPeriodS ratio.
+    uint32_t expectedTelemetry = expectedImagesPerSync(config, nightCheckin) * 2;
     bool backlogExcessive = false;
 
     uint32_t telemetryBatchLimit = 100 * (nightCheckin ? NIGHT_CHECKIN_UPLOAD_BATCH_MULTIPLIER : 1);
@@ -2283,7 +2381,23 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
 
     int filesRemoved = 0;   // uploaded, empty, or unparseable - anything gone from disk afterwards
     int filesUploaded = 0;
-    for (const String &filePath : filePaths) {
+
+    // Records go up TELEMETRY_BATCH_RECORDS at a time via api/Telemetry/Batch - one HTTPS round
+    // trip per batch instead of per record (field log 2026-11-30: 26 records took ~29 s singly
+    // over LTE). Falls back to one record per request when:
+    //  - the API answers 404 to the batch endpoint (an older deployment without it) - for the
+    //    rest of this boot, since nothing will change mid-wake;
+    //  - a batch is rejected outright (400) - just that batch's records go singly, so the bad
+    //    one gets isolated and moved to TELEMETRY_HOLDING_DIR (below) rather than blocking the
+    //    whole backlog.
+    // (404 is also what the API returns for an unregistered serial number - falling back is
+    // harmless then too, the single posts just get 404s as well.)
+    static bool batchUnsupported = false;
+    size_t singlesUntil = 0;   // filePaths index below which records go singly (after a 400)
+
+    size_t i = 0;
+    bool stop = false;
+    while (i < filePaths.size() && !stop) {
         // Support mode only, and skipped entirely during a night check-in - see
         // captureIfDueDuringUpload(). A large telemetry backlog can take a while to drain; this
         // keeps captures on schedule rather than letting them all wait behind it.
@@ -2304,65 +2418,80 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
             break;
         }
 
-        File file = SD.open(filePath, "r");
-        if (!file) {
+        if (!batchUnsupported && i >= singlesUntil) {
+            uint32_t room = std::min(telemetryBatchLimit, excessiveTelemetryThreshold) - (uint32_t)filesUploaded;
+            size_t maxRecords = std::min((size_t)TELEMETRY_BATCH_RECORDS, (size_t)room);
+
+            std::vector<String> batchPaths;
+            size_t j = i;
+            File out = SD.open(TELEMETRY_BATCH_SCRATCH_FILE, "w");
+            if (!out) {
+                logLine("Failed to open " TELEMETRY_BATCH_SCRATCH_FILE " - posting telemetry singly");
+                batchUnsupported = true;
+                continue;
+            }
+            out.print('[');
+            while (j < filePaths.size() && batchPaths.size() < maxRecords) {
+                DynamicJsonDocument doc(400);
+                if (loadTelemetryRecord(filePaths[j], doc, filesRemoved)) {
+                    writeBatchRecord(out, doc, batchPaths.empty());
+                    batchPaths.push_back(filePaths[j]);
+                }
+                j++;
+            }
+            out.print(']');
+            out.close();
+
+            if (batchPaths.empty()) {
+                i = j;   // nothing uploadable in that stretch (all discarded above)
+                continue;
+            }
+
+            logf("Posting telemetry batch: %u records (%s ... %s)", (unsigned)batchPaths.size(),
+                 fileBaseName(batchPaths.back()).c_str(), fileBaseName(batchPaths.front()).c_str());
+
+            File batchFile = SD.open(TELEMETRY_BATCH_SCRATCH_FILE, "r");
+            if (!batchFile) {
+                logLine("Failed to reopen " TELEMETRY_BATCH_SCRATCH_FILE " - posting telemetry singly");
+                batchUnsupported = true;
+                continue;
+            }
+            std::vector<HttpFormField> batchFields = {{"SerialNumber", deviceId}};
+            String responseBody;
+            int statusCode = postMultipartForm(conn, config.apiUrl, "Telemetry/Batch", batchFields, "Records",
+                                               "telemetry.json", &batchFile, responseBody, 0, "application/json");
+            batchFile.close();
+            SD.remove(TELEMETRY_BATCH_SCRATCH_FILE);
+            logApiResponse("Telemetry batch", statusCode, responseBody);
+
+            if (statusCode == 200) {
+                for (const String &path : batchPaths) {
+                    SD.remove(path);
+                }
+                filesRemoved += batchPaths.size();
+                filesUploaded += batchPaths.size();
+                applyDeviceConfigFromApiResponse(responseBody, config);
+                logf("Uploaded and deleted %u telemetry records", (unsigned)batchPaths.size());
+                i = j;
+            } else if (statusCode == 404) {
+                logLine("API has no telemetry batch endpoint - posting telemetry singly for this boot");
+                batchUnsupported = true;
+            } else if (statusCode == 400) {
+                logLine("Telemetry batch rejected (400) - retrying its records singly to isolate the bad one");
+                singlesUntil = j;
+            } else {
+                logf("Telemetry batch failed (status %d), will retry next time", statusCode);
+                stop = true;
+            }
             continue;
         }
 
-        if (file.size() == 0) {
-            logLine("Empty file - deleting " + filePath);
-            file.close();
-            SD.remove(filePath);
-            filesRemoved++;
-            continue;
-        }
-
+        // Single-record path - see the fallback cases above.
+        const String filePath = filePaths[i++];
         DynamicJsonDocument doc(400);
-        DeserializationError err = deserializeJson(doc, file);
-        file.close();
-
-        if (err) {
-            logf("Failed to parse %s: %s - discarding", filePath.c_str(), err.c_str());
-            SD.remove(filePath);
-            filesRemoved++;
+        if (!loadTelemetryRecord(filePath, doc, filesRemoved)) {
             continue;
         }
-
-        // Only expected from earlier firmware, which wrote "unknown" here if the clock wasn't
-        // synced yet at capture time (unsynced telemetry now goes to UNSYNCED_TELEMETRY_DIR
-        // instead, never here). The API rejects that outright and there's no time to recover, so
-        // discard it rather than let it fail (and block every older record behind it, since
-        // uploads run most-recent-first) every single cycle.
-        if (doc["timestamp"].as<String>() == "unknown") {
-            logLine("Unknown capture time - deleting " + filePath);
-            SD.remove(filePath);
-            filesRemoved++;
-            continue;
-        }
-
-        // Packs the fields that don't have a place of their own in TelemetryPostModel into
-        // Status, the same way the Pi's saveTelemetry.py packs PiJuice detail in there. geo.lat/
-        // geo.lon/geo.time-recorded come from THIS record's own geoLat/geoLon/geoTimeRecorded
-        // (see buildTelemetryJson()) rather than the live `config` - a moving camera can capture
-        // several telemetry records between GPS fixes and between uploads, so each one needs to
-        // report the position it actually had at capture time, not whatever's current by the
-        // time the backlog gets uploaded.
-        // geoLat/geoLon fall back to 0 automatically (ArduinoJson's .as<double>() on a missing
-        // key) for telemetry files backlogged from before geo tracking was added; geoTimeRecorded
-        // needs an explicit isNull() guard, same as uptimeSeconds above, since .as<String>() on a
-        // missing key would otherwise post the literal string "null".
-        // sleep_s is only on the shutdown record (see buildTelemetryJson()'s sleepSeconds).
-        char sleepPart[32] = "";
-        if (!doc["sleepSeconds"].isNull()) {
-            snprintf(sleepPart, sizeof(sleepPart), ",\"sleep_s\":%ld", doc["sleepSeconds"].as<long>());
-        }
-        char status[256];
-        snprintf(status, sizeof(status),
-                 "{\"boot_count\":%d,\"voltage_mv\":%u,\"solar_voltage_mv\":%u,"
-                 "\"geo.lat\":%.6f,\"geo.lon\":%.6f,\"geo.time-recorded\":\"%s\"%s}",
-                 doc["boot_count"].as<int>(), doc["voltage_mv"].as<unsigned>(), doc["solar_voltage_mv"].as<unsigned>(),
-                 doc["geoLat"].as<double>(), doc["geoLon"].as<double>(),
-                 doc["geoTimeRecorded"].isNull() ? "" : doc["geoTimeRecorded"].as<String>().c_str(), sleepPart);
 
         std::vector<HttpFormField> fields = {
             {"SerialNumber", deviceId},
@@ -2373,7 +2502,7 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
             {"TemperatureC", String((int)lroundf(doc["temperatureC"].as<float>()))},
             {"BatteryPercent", doc["batteryPercent"].as<String>()},
             // {"BatteryVoltage", doc["voltage_mv"].as<String>()},
-            {"Status", String(status)},
+            {"Status", buildTelemetryStatus(doc)},
             // isNull() guard: telemetry files already backlogged from before uptimeSeconds was
             // added to buildTelemetryJson() won't have the key at all - without this they'd post
             // the literal string "null" instead of a number.
@@ -2412,7 +2541,7 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
             // next cycle rather than risk discarding something that might actually go through
             // later.
             logf("Failed to upload %s (status %d), will retry next time", filePath.c_str(), statusCode);
-            break;
+            stop = true;
         }
     }
 

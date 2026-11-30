@@ -74,6 +74,76 @@ namespace timelapse.api{
             return telemetry;
         }
 
+        // Many records in one request - the ESP32 firmware's backlog upload. Posting one record per
+        // request cost a full HTTPS round trip each (~0.5-1 s over LTE, ~30 s for a 26-record
+        // backlog); this is one. All-or-nothing: an unreadable Records file is a 400 and nothing
+        // is saved, so the device can fall back to single posts to isolate a bad record.
+        // Returns the device config the same way Post() does (device), which is how config
+        // changes reach the firmware - kept small (no echo of the saved rows) since the device
+        // parses it into a fixed-size buffer.
+        public const int MaxBatchRecords = 500;
+
+        [AllowAnonymous]
+        [HttpPost("Batch")]
+        public ActionResult PostBatch([FromForm] TelemetryBatchPostModel model){
+
+            Device device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == model.SerialNumber);
+            if(device==null){
+                if(!_appDbContext.UnregisteredDevices.Any(d => d.SerialNumber == model.SerialNumber)){
+                    _appDbContext.UnregisteredDevices.Add(new UnregisteredDevice(){ SerialNumber = model.SerialNumber });
+                    _appDbContext.SaveChanges();
+                }
+                return new NotFoundResult();
+            }
+
+            List<TelemetryBatchRecord>? records;
+            try{
+                using var stream = model.Records.OpenReadStream();
+                records = System.Text.Json.JsonSerializer.Deserialize<List<TelemetryBatchRecord>>(stream,
+                    new System.Text.Json.JsonSerializerOptions{ PropertyNameCaseInsensitive = true });
+            }
+            catch(System.Text.Json.JsonException ex){
+                _logger.LogWarning(ex, "Unreadable telemetry batch from {SerialNumber}", model.SerialNumber);
+                return new BadRequestObjectResult("Records is not a valid JSON array of telemetry records");
+            }
+
+            if(records == null || records.Count == 0){
+                return new BadRequestObjectResult("Records is empty");
+            }
+            if(records.Count > MaxBatchRecords){
+                return new BadRequestObjectResult($"At most {MaxBatchRecords} records per batch");
+            }
+
+            var saved = records.Select(r => new Telemetry(){
+                DeviceId = device.Id,
+                Timestamp = r.Timestamp.HasValue ? r.Timestamp.Value : DateTime.Now.ToUniversalTime(),
+                TemperatureC = r.TemperatureC,
+                BatteryPercent = r.BatteryPercent,
+                Status = r.Status,
+                DiskSpaceFree = r.DiskSpaceFree,
+                PendingImages = r.PendingImages,
+                UploadedImages = r.UploadedImages,
+                PendingTelemetry = r.PendingTelemetry,
+                UploadedTelemetry = r.UploadedTelemetry,
+                UptimeSeconds = r.UptimeSeconds
+            }).ToList();
+
+            _appDbContext.Telemetry.AddRange(saved);
+            _appDbContext.SaveChanges();
+
+            // Oldest first, and only when the fix changes - every record between fixes repeats the
+            // same one (see RecordGpsFixIfNew), so this is usually a single lookup per batch.
+            DateTime? lastFix = null;
+            foreach(var t in saved.OrderBy(t => t.Timestamp)){
+                if(t.GeoTimeRecorded is DateTime fix && fix != lastFix){
+                    RecordGpsFixIfNew(device.Id, t);
+                    lastFix = fix;
+                }
+            }
+
+            return new OkObjectResult(new { accepted = saved.Count, device });
+        }
+
         // Telemetry.GeoLatitude/GeoLongitude/GeoTimeRecorded parse the device's last GPS fix out
         // of Status - re-sent unchanged (see updateGeoLocationIfDue() in the .ino) in every
         // Telemetry post between actual fixes, so this only inserts a RecordedLocation when
