@@ -407,6 +407,15 @@ struct DeviceConfig {
     double geoLat = 0;
     double geoLon = 0;
     String geoTimeRecorded = "";   // ISO8601 - empty means never recorded
+
+    // Which uplinks runWakeCycle() may try - set from the setup AP page only (see the "/uplinks"
+    // handler), and like the geo* fields never taken from an API response: readDeviceConfig()
+    // applies them from CONFIG_FILE itself rather than via applyConfigFields(), so a bad server
+    // value can't switch off the very link that would be needed to switch it back on. Both off is
+    // allowed (the page warns) - the unit then captures offline until someone re-enables one.
+    // cellularEnabled has no effect on a CELLULAR_UPLINK_ENABLED=0 build (cellular is never tried).
+    bool wifiEnabled = true;
+    bool cellularEnabled = true;
 };
 
 DeviceConfig deviceConfig;
@@ -1180,7 +1189,7 @@ DeviceConfig readDeviceConfig()
         return config;
     }
 
-    DynamicJsonDocument doc(1024);
+    DynamicJsonDocument doc(1536);   // keys are copied when parsing from a File - 1024 was getting tight
     DeserializationError err = deserializeJson(doc, file);
     file.close();
 
@@ -1190,12 +1199,15 @@ DeviceConfig readDeviceConfig()
     }
 
     applyConfigFields(doc, config);
+    // Deliberately not in applyConfigFields() - see DeviceConfig::wifiEnabled.
+    config.wifiEnabled = doc["wifiEnabled"] | config.wifiEnabled;
+    config.cellularEnabled = doc["cellularEnabled"] | config.cellularEnabled;
     return config;
 }
 
 void writeDeviceConfig(const DeviceConfig &config)
 {
-    DynamicJsonDocument doc(1024);
+    DynamicJsonDocument doc(1536);   // keys are copied when parsing from a File - 1024 was getting tight
     doc["sleepDuringNight"] = config.sleepDuringNight;
     doc["daytimeStartsAtH"] = config.daytimeStartsAtH;
     doc["daytimeEndsAtH"] = config.daytimeEndsAtH;
@@ -1216,6 +1228,8 @@ void writeDeviceConfig(const DeviceConfig &config)
     doc["cameraWarmupFrames"] = config.cameraWarmupFrames;
     doc["enableLongExposureAtNight"] = config.enableLongExposureAtNight;
     doc["longExposureXclkHz"] = config.longExposureXclkHz;
+    doc["wifiEnabled"] = config.wifiEnabled;
+    doc["cellularEnabled"] = config.cellularEnabled;
 
     File file = SD.open(CONFIG_FILE, "w");
     if (file) {
@@ -3024,7 +3038,7 @@ bool cellularConnect(const DeviceConfig &config)
     logLine("WiFi unavailable - cellular uplink disabled (CELLULAR_UPLINK_ENABLED=0), continuing offline");
     return false;
 #endif
-    logLine("WiFi unavailable - bringing up cellular (LTE) uplink...");
+    logLine("WiFi unavailable or disabled - bringing up cellular (LTE) uplink...");
 
     // Drop the failed WiFi association - no point holding the radio on while cellular runs.
     WiFi.disconnect(true);
@@ -4039,20 +4053,34 @@ void runWakeCycle()
     // writeLastSyncTime()/the force-sync flag further down. WiFi is tried first; only if it can't associate do we spin up the modem's LTE
     // data path (see cellularConnect()). The actual uploads gate on g_uplink/uplinkConnected(),
     // not on this, so a connection with a failed time sync still drains the backlog.
+    // Either uplink can be switched off from the setup AP page (see DeviceConfig::wifiEnabled).
     bool didConnectWiFi = false;
     if (needsSync) {
-        logLine("Clock needs sync, connecting to WiFi...");
-        if (connectWiFiAndSyncTime()) {
-            g_uplink = UPLINK_WIFI;
-            didConnectWiFi = true;
-        } else if (WiFi.status() == WL_CONNECTED) {
-            // Associated but the NTP sync failed - keep WiFi for the uploads (the backlog carries
-            // its own capture timestamps), just don't treat the clock as freshly synced. No point
-            // spinning up cellular here - the WiFi link itself is fine.
-            g_uplink = UPLINK_WIFI;
-        } else if (cellularConnect(deviceConfig)) {
-            g_uplink = UPLINK_CELL;
-            didConnectWiFi = cellularSyncTime();
+        bool wifiFailed = true;
+        if (!deviceConfig.wifiEnabled) {
+            logLine("Clock needs sync - WiFi disabled in setup, skipping it");
+        } else {
+            logLine("Clock needs sync, connecting to WiFi...");
+            if (connectWiFiAndSyncTime()) {
+                g_uplink = UPLINK_WIFI;
+                didConnectWiFi = true;
+                wifiFailed = false;
+            } else if (WiFi.status() == WL_CONNECTED) {
+                // Associated but the NTP sync failed - keep WiFi for the uploads (the backlog carries
+                // its own capture timestamps), just don't treat the clock as freshly synced. No point
+                // spinning up cellular here - the WiFi link itself is fine.
+                g_uplink = UPLINK_WIFI;
+                wifiFailed = false;
+            }
+        }
+        if (wifiFailed) {
+            if (!deviceConfig.cellularEnabled) {
+                logLine(deviceConfig.wifiEnabled ? "Cellular disabled in setup - continuing offline"
+                                                 : "WiFi and cellular both disabled in setup - continuing offline");
+            } else if (cellularConnect(deviceConfig)) {
+                g_uplink = UPLINK_CELL;
+                didConnectWiFi = cellularSyncTime();
+            }
         }
         // No network time from WiFi or cellular: as a last resort take it from GPS (a no-op if the
         // clock is already valid). This does NOT set didConnectWiFi - lastSyncTime must stay stale
@@ -4300,6 +4328,52 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "if(!m){document.getElementById('locResult').textContent='Enter latitude then longitude, e.g. -41.2865, 174.7762';return;}"
             "sendLoc(m[1],m[2],null);};</script>";
 
+    // Server-managed settings - see the "/settings" handler. Unlike the uplink flags below these
+    // ARE in the API's Device row, so a local edit only lasts until the next successful sync,
+    // when the server's values come back and win (see applyDeviceConfigFromApiResponse()).
+    html += "<p>Settings <small>(the server's values replace these at the next successful sync)</small><br>"
+            "<label>Camera interval (s): <input id=\"setCam\" type=\"number\" min=\"10\" max=\"86400\" style=\"font-size:1em;width:7em\" value=\"" +
+            String(deviceConfig.cameraIntervalS) + "\"></label> <small id=\"setCamH\"></small><br>"
+            "<label>Auto sync period (s): <input id=\"setSync\" type=\"number\" min=\"60\" max=\"604800\" style=\"font-size:1em;width:7em\" value=\"" +
+            String(deviceConfig.autoSyncPeriodS) + "\"></label> <small id=\"setSyncH\"></small><br>"
+            "<label><input type=\"checkbox\" id=\"setSupport\"" + String(deviceConfig.supportMode ? " checked" : "") +
+            "> Support mode (stay awake, sync every cycle - drains the battery)</label><br>"
+            "<label>API URL:<br><input id=\"setApi\" style=\"font-size:1em;width:100%;max-width:22em\" value=\"" +
+            htmlEscape(deviceConfig.apiUrl) + "\"></label><br>"
+            "<button id=\"setSave\" style=\"font-size:1em\">Save settings</button> <span id=\"setResult\"></span></p>";
+    html += "<script>function hms(v){v=+v||0;var h=Math.floor(v/3600),m=Math.floor(v%3600/60),s=v%60;"
+            "return '= '+(h?h+'h ':'')+(m?m+'m ':'')+(s||(!h&&!m)?s+'s':'');}"
+            "['setCam','setSync'].forEach(function(id){var i=document.getElementById(id),o=document.getElementById(id+'H');"
+            "var f=function(){o.textContent=hms(i.value);};i.oninput=f;f();});"
+            "document.getElementById('setSave').onclick=function(){"
+            "var b=new URLSearchParams();"
+            "b.append('cameraIntervalS',document.getElementById('setCam').value);"
+            "b.append('autoSyncPeriodS',document.getElementById('setSync').value);"
+            "b.append('supportMode',document.getElementById('setSupport').checked?'1':'0');"
+            "b.append('apiUrl',document.getElementById('setApi').value.trim());"
+            "post('/settings',b,'setResult');};</script>";
+
+    // Uplink on/off - see DeviceConfig::wifiEnabled and the "/uplinks" handler. Both off is
+    // allowed but has to be confirmed, and the page shouts about it while it's the saved state.
+    bool cellularBuilt = CELLULAR_UPLINK_ENABLED;
+    if (!deviceConfig.wifiEnabled && !(deviceConfig.cellularEnabled && cellularBuilt)) {
+        html += "<p style=\"color:#b00\"><b>Warning: no uplink enabled - this camera will not connect or upload. "
+                "Images are kept on the SD card until an uplink is re-enabled here.</b></p>";
+    }
+    html += "<p>Uplinks:<br>"
+            "<label><input type=\"checkbox\" id=\"upWifi\"" + String(deviceConfig.wifiEnabled ? " checked" : "") + "> WiFi</label><br>"
+            "<label><input type=\"checkbox\" id=\"upCell\"" + String(deviceConfig.cellularEnabled && cellularBuilt ? " checked" : "") +
+            String(cellularBuilt ? "" : " disabled") + "> Cellular (LTE)" +
+            String(cellularBuilt ? " - used when WiFi is off or fails" : " - not available in this firmware build") + "</label><br>"
+            "<button id=\"upSave\" style=\"font-size:1em\">Save uplinks</button> <span id=\"upResult\"></span></p>";
+    html += "<script>document.getElementById('upSave').onclick=function(){"
+            "var w=document.getElementById('upWifi').checked,c=document.getElementById('upCell');"
+            "var cOn=c.checked&&!c.disabled;"
+            "if(!w&&!cOn&&!confirm('With WiFi and cellular both off this camera will NOT connect or upload anything "
+            "(images stay on the SD card) until you come back and turn one on here. Save anyway?'))return;"
+            "var b=new URLSearchParams();b.append('wifi',w?'1':'0');b.append('cellular',c.checked?'1':'0');"
+            "post('/uplinks',b,'upResult');};</script>";
+
     // WiFi network override - see readWifiCredentials()/the "/wifi" handler. The current password
     // is never sent back out to the page; saving always takes whatever's in the password box
     // (blank = open network). Takes effect from the next wake's connection attempt.
@@ -4341,9 +4415,6 @@ String buildStatusHtml(uint32_t windowRemainingS)
     html += "<li>Last successful sync (internet + time): " + lastSyncText + "</li>";
     html += "<li>Pending images: " + String(counts.pendingImages) + "</li>";
     html += "<li>Pending telemetry: " + String(counts.pendingTelemetry) + "</li>";
-    html += "<li>Support mode: " + String(deviceConfig.supportMode ? "on" : "off") + "</li>";
-    html += "<li>Camera interval: " + String(deviceConfig.cameraIntervalS) + "s</li>";
-    html += "<li>API URL: " + deviceConfig.apiUrl + "</li>";
     html += "</ul></body></html>";
     return html;
 }
@@ -4555,6 +4626,54 @@ void runSetupApWindow()
         file.close();
         logf("WiFi network set from setup AP: \"%s\" (%s)", ssid.c_str(), password.length() ? "with password" : "open");
         server.send(200, "text/plain", "Saved - will join \"" + ssid + "\" from the next wake");
+    });
+    // See buildStatusHtml()'s uplink checkboxes. Takes effect from this same boot's sync, since
+    // the setup window runs before it (see maybeRunSetupApWindow()).
+    // See buildStatusHtml()'s Settings form. Validated as a whole and only saved if every field is
+    // OK. Takes effect from this same boot (the window runs before its sync - e.g. a shorter
+    // autoSyncPeriodS can make this boot sync), until the API's Device row overwrites it.
+    server.on("/settings", HTTP_POST, [&server]() {
+        long cameraIntervalS = server.arg("cameraIntervalS").toInt();
+        long autoSyncPeriodS = server.arg("autoSyncPeriodS").toInt();
+        String apiUrl = server.arg("apiUrl");
+        apiUrl.trim();
+        if (cameraIntervalS < 10 || cameraIntervalS > 86400) {
+            server.send(400, "text/plain", "Camera interval must be 10-86400 seconds");
+            return;
+        }
+        if (autoSyncPeriodS < 60 || autoSyncPeriodS > 604800) {
+            server.send(400, "text/plain", "Auto sync period must be 60-604800 seconds (1 minute to 7 days)");
+            return;
+        }
+        if (!(apiUrl.startsWith("https://") || apiUrl.startsWith("http://")) || apiUrl.length() > 200
+            || parseApiUrl(apiUrl).host.length() == 0) {
+            server.send(400, "text/plain", "API URL must start with https:// (or http://) and include a host");
+            return;
+        }
+        deviceConfig.cameraIntervalS = (uint32_t)cameraIntervalS;
+        deviceConfig.autoSyncPeriodS = (uint32_t)autoSyncPeriodS;
+        deviceConfig.supportMode = server.arg("supportMode") == "1";
+        deviceConfig.apiUrl = apiUrl;
+        writeDeviceConfig(deviceConfig);
+        logf("Settings set from setup AP: cameraIntervalS=%u autoSyncPeriodS=%u supportMode=%d apiUrl=%s",
+             (unsigned)deviceConfig.cameraIntervalS, (unsigned)deviceConfig.autoSyncPeriodS,
+             (int)deviceConfig.supportMode, deviceConfig.apiUrl.c_str());
+        server.send(200, "text/plain", "Saved - the server's values will replace these at the next successful sync");
+    });
+    server.on("/uplinks", HTTP_POST, [&server]() {
+        if (!server.hasArg("wifi") || !server.hasArg("cellular")) {
+            server.send(400, "text/plain", "Missing wifi/cellular");
+            return;
+        }
+        deviceConfig.wifiEnabled = server.arg("wifi") == "1";
+        deviceConfig.cellularEnabled = server.arg("cellular") == "1";
+        writeDeviceConfig(deviceConfig);
+        logf("Uplinks set from setup AP: WiFi %s, cellular %s", deviceConfig.wifiEnabled ? "on" : "off",
+             deviceConfig.cellularEnabled ? "on" : "off");
+        bool anyOn = deviceConfig.wifiEnabled || (deviceConfig.cellularEnabled && CELLULAR_UPLINK_ENABLED);
+        server.send(200, "text/plain", String("Saved - WiFi ") + (deviceConfig.wifiEnabled ? "on" : "off") +
+                    ", cellular " + (deviceConfig.cellularEnabled ? "on" : "off") +
+                    (anyOn ? "" : ". WARNING: no uplink - this camera will not connect."));
     });
     server.on("/frame", HTTP_GET, [&server]() {
         // One JPEG straight off the camera per request, never touching SD - see buildStatusHtml()'s
