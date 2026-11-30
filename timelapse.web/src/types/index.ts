@@ -24,6 +24,7 @@ export interface Device {
   longExposureXclkHz?: number;
   geoIntervalS?: number;
   autoSyncPeriodS?: number;
+  configCheckIntervalS?: number;
   resetSetupApAttempts?: boolean;
   latestTelemetry?: Telemetry;
   latestImage?: Image;
@@ -118,6 +119,7 @@ export interface DeviceUpdateRequest {
   longExposureXclkHz: number;
   geoIntervalS: number;
   autoSyncPeriodS: number;
+  configCheckIntervalS: number;
   resetSetupApAttempts: boolean;
   location?: DeviceLocationUpdateRequest | null;
 }

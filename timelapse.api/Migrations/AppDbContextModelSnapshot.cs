@@ -311,6 +311,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("camera_interval_s");
 
+                    b.Property<int>("ConfigCheckIntervalS")
+                        .HasColumnType("integer")
+                        .HasColumnName("config_check_interval_s");
+
                     b.Property<int>("DaytimeEndsAtH")
                         .HasColumnType("integer")
                         .HasColumnName("daytime_ends_at_h");

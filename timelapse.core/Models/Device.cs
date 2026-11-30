@@ -58,6 +58,9 @@ public class Device
     // position checks - the installer sets the position from the setup AP page instead.
     public int GeoIntervalS {get; set;} = 0;
     public int AutoSyncPeriodS {get; set;} = 300;
+    // How often the ESP32 just asks for its config (GET api/Devices/Config) between full syncs -
+    // so config changes land quickly without pushing telemetry/images every time. 0 = off.
+    public int ConfigCheckIntervalS {get; set;} = 0;
 
     // One-shot trigger, pushed down the same way as the fields above: set this true to clear the
     // ESP32's SD-tracked setup-AP attempt budget (SETUP_AP_ATTEMPTS_FILE in the .ino), letting a

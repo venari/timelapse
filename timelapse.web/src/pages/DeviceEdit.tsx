@@ -60,6 +60,7 @@ const deviceEditSchema = z.object({
   longExposureXclkHz: z.number().int(),
   geoIntervalS: z.number().int(),
   autoSyncPeriodS: z.number().int(),
+  configCheckIntervalS: z.number().int().min(0),
   resetSetupApAttempts: z.boolean(),
   location: locationSchema,
 });
@@ -89,6 +90,7 @@ const emptyDefaults: DeviceEditForm = {
   longExposureXclkHz: 8000000,
   geoIntervalS: 0,
   autoSyncPeriodS: 300,
+  configCheckIntervalS: 0,
   resetSetupApAttempts: false,
   location: {
     locationMoved: false,
@@ -174,6 +176,7 @@ export function DeviceEdit() {
       longExposureXclkHz: device.longExposureXclkHz ?? emptyDefaults.longExposureXclkHz,
       geoIntervalS: device.geoIntervalS ?? emptyDefaults.geoIntervalS,
       autoSyncPeriodS: device.autoSyncPeriodS ?? emptyDefaults.autoSyncPeriodS,
+      configCheckIntervalS: device.configCheckIntervalS ?? emptyDefaults.configCheckIntervalS,
       resetSetupApAttempts: device.resetSetupApAttempts ?? emptyDefaults.resetSetupApAttempts,
       location: {
         locationMoved: false,
@@ -331,6 +334,10 @@ export function DeviceEdit() {
               <div className="space-y-2">
                 <Label htmlFor="autoSyncPeriodS">Auto Sync Period (s)</Label>
                 <Input id="autoSyncPeriodS" type="number" {...register('autoSyncPeriodS', { valueAsNumber: true })} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="configCheckIntervalS">Config Check Interval (s, 0 = off)</Label>
+                <Input id="configCheckIntervalS" type="number" {...register('configCheckIntervalS', { valueAsNumber: true })} />
               </div>
             </div>
             <div className="flex items-center justify-between">

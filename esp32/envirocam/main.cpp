@@ -342,6 +342,11 @@ RTC_DATA_ATTR int gpsConsecutiveFailures = 0;
 // don't creep later by each wake's boot time. RTC memory: a power-on loses it, which just means
 // the first wake after takes a photo straight away. 0 = no capture yet this power-up.
 RTC_DATA_ATTR time_t lastCaptureSlotUtc = 0;
+
+// When config last arrived from the API (any response carrying the device - see
+// applyDeviceConfigFromApiResponse()), for configCheckDue(). RTC memory: lost on power-on,
+// which just makes the first wake after check straight away.
+RTC_DATA_ATTR time_t lastConfigCheckUtc = 0;
 RTC_DATA_ATTR int gpsBackoffSkipsRemaining = 0;
 RTC_DATA_ATTR int gpsClockConsecutiveFailures = 0;
 RTC_DATA_ATTR int gpsClockBackoffSkipsRemaining = 0;
@@ -365,6 +370,12 @@ struct DeviceConfig {
     bool hflip = DEFAULT_HFLIP;
     bool vflip = DEFAULT_VFLIP;
     uint32_t autoSyncPeriodS = DEFAULT_AUTO_SYNC_PERIOD_S;
+
+    // How often to just ask the API for this device's config (GET api/Devices/Config) between
+    // full syncs - so a short value (e.g. 60 s) gets config changes onto the device quickly
+    // without pushing telemetry/images/logs every time. 0 = off (config only arrives with a full
+    // sync, as before). See configCheckDue() / runWakeCycle().
+    uint32_t configCheckIntervalS = 0;
 
     // APN for the cellular fallback uplink. Empty means "use the compiled-in CELLULAR_APN from
     // secrets.cpp" - see effectiveApn(). Only consulted when WiFi association fails and the modem
@@ -1172,6 +1183,7 @@ void applyConfigFields(JsonVariantConst fields, DeviceConfig &config)
     config.hflip            = fields["hflip"] | config.hflip;
     config.vflip            = fields["vflip"] | config.vflip;
     config.autoSyncPeriodS  = fields["autoSyncPeriodS"] | config.autoSyncPeriodS;
+    config.configCheckIntervalS = fields["configCheckIntervalS"] | config.configCheckIntervalS;
     config.supportMode      = fields["supportMode"] | config.supportMode;
     config.resetSetupApAttempts = fields["resetSetupApAttempts"] | config.resetSetupApAttempts;
     config.geoIntervalS     = fields["geoIntervalS"] | config.geoIntervalS;
@@ -1241,6 +1253,7 @@ void writeDeviceConfig(const DeviceConfig &config)
     doc["hflip"] = config.hflip;
     doc["vflip"] = config.vflip;
     doc["autoSyncPeriodS"] = config.autoSyncPeriodS;
+    doc["configCheckIntervalS"] = config.configCheckIntervalS;
     doc["supportMode"] = config.supportMode;
     doc["resetSetupApAttempts"] = config.resetSetupApAttempts;
     doc["geoIntervalS"] = config.geoIntervalS;
@@ -1282,6 +1295,7 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
         logLine("API response had no device config to apply");
         return;
     }
+    lastConfigCheckUtc = time(nullptr);   // any config delivery counts as a check - see configCheckDue()
 
     DeviceConfig newConfig = config;
     applyConfigFields(device, newConfig);
@@ -1296,6 +1310,7 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
         newConfig.hflip != config.hflip ||
         newConfig.vflip != config.vflip ||
         newConfig.autoSyncPeriodS != config.autoSyncPeriodS ||
+        newConfig.configCheckIntervalS != config.configCheckIntervalS ||
         newConfig.supportMode != config.supportMode ||
         newConfig.resetSetupApAttempts != config.resetSetupApAttempts ||
         newConfig.geoIntervalS !=config.geoIntervalS ||
@@ -2000,86 +2015,11 @@ void logApiResponse(const char *label, int statusCode, const String &body)
     }
 }
 
-int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &endpoint, const std::vector<HttpFormField> &fields,
-                       const String &fileFieldName, const String &fileName, File *file, String &responseBody,
-                       size_t fileLength = 0, const String &contentType = "image/jpeg")
+// Reads an HTTP/1.1 response (status line, headers, then a Content-Length or chunked body) off
+// `client` into responseBody, and leaves the connection open for reuse unless the response says
+// otherwise - see the comment at the end. Shared by postMultipartForm() and getApi().
+int readHttpResponse(ApiConnection &conn, Client &client, String &responseBody)
 {
-    ParsedUrl api = parseApiUrl(apiUrl);
-    String path = api.path;
-    if (!path.endsWith("/")) {
-        path += "/";
-    }
-    path += endpoint;
-
-    String boundary = "----ESP32Boundary" + String((uint32_t)millis(), HEX);
-
-    String startPart;
-    for (const HttpFormField &field : fields) {
-        startPart += "--" + boundary + "\r\n";
-        startPart += "Content-Disposition: form-data; name=\"" + field.name + "\"\r\n\r\n";
-        startPart += field.value + "\r\n";
-    }
-
-    if (file != nullptr) {
-        if (fileLength == 0) {
-            fileLength = file->size();
-        }
-        startPart += "--" + boundary + "\r\n";
-        startPart += "Content-Disposition: form-data; name=\"" + fileFieldName + "\"; filename=\"" + fileName + "\"\r\n";
-        startPart += "Content-Type: " + contentType + "\r\n\r\n";
-    }
-    String endPart = "\r\n--" + boundary + "--\r\n";
-
-    size_t contentLength = startPart.length() + fileLength + endPart.length();
-
-    logf("POST %s://%s:%u%s", api.https ? "https" : "http", api.host.c_str(), api.port, path.c_str());
-
-    Client *clientPtr = connectApiClient(conn, api);
-    if (clientPtr == nullptr) {
-        logf("Connection to %s:%u failed", api.host.c_str(), api.port);
-        return 0;
-    }
-    Client &client = *clientPtr;
-
-    // Request line, headers and the form fields all go out as one write - on cellular each
-    // separate print() was its own AT+CCHSEND round trip (see SEND_CHUNK_MAX). Any failed write
-    // aborts with the connection dropped: carrying on would leave the server waiting for bytes
-    // that never come, and the next request on a reused connection would be misframed.
-    String head;
-    head.reserve(256 + startPart.length());
-    head += "POST " + path + " HTTP/1.1\r\n";
-    head += "Host: " + api.host + "\r\n";
-    head += "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n";
-    head += "Content-Length: " + String((unsigned)contentLength) + "\r\n";
-    head += "Connection: keep-alive\r\n\r\n";
-    head += startPart;
-    bool writeOk = clientWriteAll(client, head);
-
-    if (writeOk && file != nullptr) {
-        static uint8_t buffer[SEND_CHUNK_MAX];   // static - too big to want on the loop task's stack
-        size_t sent = 0;
-        while (writeOk && sent < fileLength && file->available()) {
-            size_t len = file->read(buffer, min(g_sendChunk, fileLength - sent));
-            if (len == 0) {
-                break;
-            }
-            writeOk = clientWriteAll(client, buffer, len);
-            sent += len;
-        }
-        if (writeOk && sent < fileLength) {
-            logf("File ended after %u of %u bytes", (unsigned)sent, (unsigned)fileLength);
-            writeOk = false;
-        }
-    }
-    if (writeOk) {
-        writeOk = clientWriteAll(client, endPart);
-    }
-    if (!writeOk) {
-        closeApiConnection(conn);
-        conn.isOpen = false;
-        return 0;
-    }
-
     uint32_t start = millis();
     int statusCode = 0;
     bool chunked = false;
@@ -2208,6 +2148,119 @@ int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &e
         conn.isOpen = false;
     }
     return statusCode;
+}
+
+int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &endpoint, const std::vector<HttpFormField> &fields,
+                       const String &fileFieldName, const String &fileName, File *file, String &responseBody,
+                       size_t fileLength = 0, const String &contentType = "image/jpeg")
+{
+    ParsedUrl api = parseApiUrl(apiUrl);
+    String path = api.path;
+    if (!path.endsWith("/")) {
+        path += "/";
+    }
+    path += endpoint;
+
+    String boundary = "----ESP32Boundary" + String((uint32_t)millis(), HEX);
+
+    String startPart;
+    for (const HttpFormField &field : fields) {
+        startPart += "--" + boundary + "\r\n";
+        startPart += "Content-Disposition: form-data; name=\"" + field.name + "\"\r\n\r\n";
+        startPart += field.value + "\r\n";
+    }
+
+    if (file != nullptr) {
+        if (fileLength == 0) {
+            fileLength = file->size();
+        }
+        startPart += "--" + boundary + "\r\n";
+        startPart += "Content-Disposition: form-data; name=\"" + fileFieldName + "\"; filename=\"" + fileName + "\"\r\n";
+        startPart += "Content-Type: " + contentType + "\r\n\r\n";
+    }
+    String endPart = "\r\n--" + boundary + "--\r\n";
+
+    size_t contentLength = startPart.length() + fileLength + endPart.length();
+
+    logf("POST %s://%s:%u%s", api.https ? "https" : "http", api.host.c_str(), api.port, path.c_str());
+
+    Client *clientPtr = connectApiClient(conn, api);
+    if (clientPtr == nullptr) {
+        logf("Connection to %s:%u failed", api.host.c_str(), api.port);
+        return 0;
+    }
+    Client &client = *clientPtr;
+
+    // Request line, headers and the form fields all go out as one write - on cellular each
+    // separate print() was its own AT+CCHSEND round trip (see SEND_CHUNK_MAX). Any failed write
+    // aborts with the connection dropped: carrying on would leave the server waiting for bytes
+    // that never come, and the next request on a reused connection would be misframed.
+    String head;
+    head.reserve(256 + startPart.length());
+    head += "POST " + path + " HTTP/1.1\r\n";
+    head += "Host: " + api.host + "\r\n";
+    head += "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n";
+    head += "Content-Length: " + String((unsigned)contentLength) + "\r\n";
+    head += "Connection: keep-alive\r\n\r\n";
+    head += startPart;
+    bool writeOk = clientWriteAll(client, head);
+
+    if (writeOk && file != nullptr) {
+        static uint8_t buffer[SEND_CHUNK_MAX];   // static - too big to want on the loop task's stack
+        size_t sent = 0;
+        while (writeOk && sent < fileLength && file->available()) {
+            size_t len = file->read(buffer, min(g_sendChunk, fileLength - sent));
+            if (len == 0) {
+                break;
+            }
+            writeOk = clientWriteAll(client, buffer, len);
+            sent += len;
+        }
+        if (writeOk && sent < fileLength) {
+            logf("File ended after %u of %u bytes", (unsigned)sent, (unsigned)fileLength);
+            writeOk = false;
+        }
+    }
+    if (writeOk) {
+        writeOk = clientWriteAll(client, endPart);
+    }
+    if (!writeOk) {
+        closeApiConnection(conn);
+        conn.isOpen = false;
+        return 0;
+    }
+
+    return readHttpResponse(conn, client, responseBody);
+}
+
+// GET <apiUrl><endpointAndQuery> - endpointAndQuery is already URL-encoded by the caller. Returns
+// the HTTP status code (0 if the connection itself failed) and the body via responseBody. Reuses
+// `conn` the same way postMultipartForm() does.
+int getApi(ApiConnection &conn, const String &apiUrl, const String &endpointAndQuery, String &responseBody)
+{
+    ParsedUrl api = parseApiUrl(apiUrl);
+    String path = api.path;
+    if (!path.endsWith("/")) {
+        path += "/";
+    }
+    path += endpointAndQuery;
+
+    logf("GET %s://%s:%u%s", api.https ? "https" : "http", api.host.c_str(), api.port, path.c_str());
+
+    Client *clientPtr = connectApiClient(conn, api);
+    if (clientPtr == nullptr) {
+        logf("Connection to %s:%u failed", api.host.c_str(), api.port);
+        return 0;
+    }
+    Client &client = *clientPtr;
+
+    String head = "GET " + path + " HTTP/1.1\r\nHost: " + api.host + "\r\nConnection: keep-alive\r\n\r\n";
+    if (!clientWriteAll(client, head)) {
+        closeApiConnection(conn);
+        conn.isOpen = false;
+        return 0;
+    }
+    return readHttpResponse(conn, client, responseBody);
 }
 
 // How many images (and, given three telemetry snapshots get written per capture cycle - see
@@ -3137,6 +3190,9 @@ uint32_t computeSleepSeconds(const DeviceConfig &config)
     uint32_t wakeIntervalS = config.cameraIntervalS;
     if (config.autoSyncPeriodS > 0 && config.autoSyncPeriodS < wakeIntervalS) {
         wakeIntervalS = config.autoSyncPeriodS;
+    }
+    if (config.configCheckIntervalS > 0 && config.configCheckIntervalS < wakeIntervalS) {
+        wakeIntervalS = config.configCheckIntervalS;   // see DeviceConfig::configCheckIntervalS
     }
     uint32_t intervalS = applyLowBatteryIntervalFloor(wakeIntervalS, get_battery_percent(get_battery_voltage()));
     uint32_t untilCaptureS = secondsUntilNextCapture();
@@ -4353,6 +4409,38 @@ void setupCameraNightExposure(sensor_t *s)
 // that's fine to run only once, since deep sleep resets the chip back through setup() on every
 // real wake anyway. Support mode changes that: it keeps the chip running instead of sleeping, so
 // loop() calls this again itself, repeatedly, to keep imagery/telemetry flowing meanwhile.
+// True when configCheckIntervalS is on and that long has passed since config last arrived.
+bool configCheckDue(time_t now)
+{
+    uint32_t intervalS = deviceConfig.configCheckIntervalS;
+    if (intervalS == 0) {
+        return false;
+    }
+    if (lastConfigCheckUtc == 0 || now < lastConfigCheckUtc) {
+        return true;
+    }
+    return now - lastConfigCheckUtc + SYNC_EARLY_TOLERANCE_S >= (time_t)intervalS;
+}
+
+// GET api/Devices/Config - just the device's config, applied the same way as the config that
+// comes back with a telemetry/image upload. One small request on a wake that otherwise uploads
+// nothing (see runWakeCycle()'s needsConfigCheck).
+void checkConfigOnly(const String &deviceId, DeviceConfig &config)
+{
+    if (!uplinkConnected()) {
+        logLine("Config check: uplink down, skipping");
+        return;
+    }
+    static ApiConnection conn;
+    String responseBody;
+    int statusCode = getApi(conn, config.apiUrl, "Devices/Config?serialNumber=" + deviceId, responseBody);
+    closeApiConnection(conn);
+    logApiResponse("Config check", statusCode, responseBody);
+    if (statusCode == 200) {
+        applyDeviceConfigFromApiResponse(responseBody, config);
+    }
+}
+
 void runWakeCycle()
 {
     // Turn on the camera power
@@ -4426,18 +4514,24 @@ void runWakeCycle()
     bool needsSync = (lastSyncTime == 0) || (now < lastSyncTime) || (now - lastSyncTime + SYNC_EARLY_TOLERANCE_S >= (time_t)deviceConfig.autoSyncPeriodS)
                       || readForceSyncFlag() || deviceConfig.supportMode || nightCheckin;
 
+    // Between full syncs: just fetch config (see checkConfigOnly()) - no telemetry/image/log
+    // uploads, which are most of a sync's airtime. Not at night: the hourly check-in is already
+    // a full sync.
+    bool needsConfigCheck = !needsSync && !nightCheckin && configCheckDue(now);
+
     // didConnectWiFi is really "reached the internet AND got synced time this cycle" - it gates
     // writeLastSyncTime()/the force-sync flag further down. WiFi is tried first; only if it can't associate do we spin up the modem's LTE
     // data path (see cellularConnect()). The actual uploads gate on g_uplink/uplinkConnected(),
     // not on this, so a connection with a failed time sync still drains the backlog.
     // Either uplink can be switched off from the setup AP page (see DeviceConfig::wifiEnabled).
     bool didConnectWiFi = false;
-    if (needsSync) {
+    if (needsSync || needsConfigCheck) {
+        const char *why = needsSync ? "Sync due" : "Config check due";
         bool wifiFailed = true;
         if (!deviceConfig.wifiEnabled) {
-            logLine("Clock needs sync - WiFi disabled in setup, skipping it");
+            logf("%s - WiFi disabled in setup, skipping it", why);
         } else {
-            logLine("Clock needs sync, connecting to WiFi...");
+            logf("%s, connecting to WiFi...", why);
             if (connectWiFiAndSyncTime()) {
                 g_uplink = UPLINK_WIFI;
                 didConnectWiFi = true;
@@ -4470,9 +4564,15 @@ void runWakeCycle()
                  clockSessionDirName(clockSessionId).c_str());
         }
     } else {
-        logLine("Clock already synced, skipping WiFi connection");
+        logLine("No sync or config check due, staying offline");
     }
     onClockSyncedThisWake();
+
+    // Done straight away rather than with the uploads, so a changed cameraIntervalS etc. already
+    // applies to this wake's capture decision below.
+    if (needsConfigCheck) {
+        checkConfigOnly(getDeviceId(), deviceConfig);
+    }
 
     // See setupCameraNightExposure() below - decided here, ahead of camera_config_t, because
     // xclk_freq_hz has to be picked before esp_camera_init() (it can't be changed afterwards
@@ -4518,12 +4618,17 @@ void runWakeCycle()
     // field below rather than waiting for the next wake.
     updateGeoLocationIfDue(deviceConfig);
 
-    counts.pendingTelemetry++;
+    // Start-of-work record on capture and full-sync wakes only - a config-check-only (or plain)
+    // wake still gets its shutdown record (see loop()), which is enough to track it, and frequent
+    // config checks would otherwise double the telemetry volume for nothing.
     String deviceId = getDeviceId();
-    String telemetryJson = buildTelemetryJson(getTelemetryTimestamp(), deviceId, get_battery_voltage(), get_solar_voltage(),
-                                               (uint32_t)(millis() / 1000),
-                                               deviceConfig.geoLat, deviceConfig.geoLon, deviceConfig.geoTimeRecorded, counts);
-    writeTelemetryFile(datedPath, telemetryJson);
+    if (captureThisWake || needsSync) {
+        counts.pendingTelemetry++;
+        String telemetryJson = buildTelemetryJson(getTelemetryTimestamp(), deviceId, get_battery_voltage(), get_solar_voltage(),
+                                                   (uint32_t)(millis() / 1000),
+                                                   deviceConfig.geoLat, deviceConfig.geoLon, deviceConfig.geoTimeRecorded, counts);
+        writeTelemetryFile(datedPath, telemetryJson);
+    }
 
     // Ahead of both uploads so whatever it re-files goes out this same cycle. The repeat
     // onClockSyncedThisWake() is cheap insurance in case anything after the sync block above
@@ -4531,13 +4636,15 @@ void runWakeCycle()
     onClockSyncedThisWake();
     reconcileUnsyncedCaptures(counts);
 
-    bool telemetryBacklogExcessive = uploadPendingTelemetry(deviceId, counts, deviceConfig, nightCheckin);
+    // Uploads only on a full sync - a config-check wake has the uplink up too, but its whole point
+    // is to skip this.
+    bool telemetryBacklogExcessive = needsSync && uploadPendingTelemetry(deviceId, counts, deviceConfig, nightCheckin);
 
     // (There used to be second and third snapshots here, after the telemetry and image uploads.
     // Replaced by one shutdown record written right before deep sleep - see loop() - whose
     // uptimeSeconds covers the whole wake, including the upload and teardown time these missed.)
 
-    bool imagesBacklogExcessive = uploadPendingImages(deviceId, counts, deviceConfig, nightCheckin);
+    bool imagesBacklogExcessive = needsSync && uploadPendingImages(deviceId, counts, deviceConfig, nightCheckin);
 
     // Pushes any core dump (see checkAndLogCoreDump()) and any not-yet-sent log lines - including
     // this cycle's telemetry record and everything else logged so far - up to the API
@@ -4549,15 +4656,19 @@ void runWakeCycle()
     // see uploadPendingLogs()'s comment on its uplinkIsUp parameter for why: on cellular that call
     // is two live AT round trips, and this is already the third/fourth time in this cycle
     // something would otherwise independently re-verify the exact same connection.
-    bool uplinkIsUp = uplinkConnected();
-    uploadPendingCoreDumps(deviceId, deviceConfig, uplinkIsUp);
-    uploadPendingLogs(deviceId, deviceConfig, uplinkIsUp);
+    if (needsSync) {
+        bool uplinkIsUp = uplinkConnected();
+        uploadPendingCoreDumps(deviceId, deviceConfig, uplinkIsUp);
+        uploadPendingLogs(deviceId, deviceConfig, uplinkIsUp);
+    }
 
     // See the comment by needsSync above. FORCE_SYNC_FILE set here means next boot resyncs
     // regardless of autoSyncPeriodS; cleared once a cycle finally gets through without either
     // upload reporting an excessive backlog, whether or not it was actually set (harmless either
     // way - see clearForceSyncFlag()).
-    if (didConnectWiFi) {
+    // needsSync: a config-check wake's connection must not count as a sync, or it would keep
+    // pushing the next real one back.
+    if (didConnectWiFi && needsSync) {
         if (telemetryBacklogExcessive || imagesBacklogExcessive) {
             setForceSyncFlag();
             logLine("Backlog well beyond what's expected per sync - flagged to sync again next boot regardless of autoSyncPeriodS");
@@ -4708,6 +4819,8 @@ String buildStatusHtml(uint32_t windowRemainingS)
             String(deviceConfig.cameraIntervalS) + "\"></label> <small id=\"setCamH\"></small><br>"
             "<label>Auto sync period (s): <input id=\"setSync\" type=\"number\" min=\"60\" max=\"604800\" style=\"font-size:1em;width:7em\" value=\"" +
             String(deviceConfig.autoSyncPeriodS) + "\"></label> <small id=\"setSyncH\"></small><br>"
+            "<label>Config check interval (s, 0 = off): <input id=\"setCfg\" type=\"number\" min=\"0\" max=\"86400\" style=\"font-size:1em;width:7em\" value=\"" +
+            String(deviceConfig.configCheckIntervalS) + "\"></label> <small id=\"setCfgH\"></small><br>"
             "<label><input type=\"checkbox\" id=\"setSupport\"" + String(deviceConfig.supportMode ? " checked" : "") +
             "> Support mode (stay awake, sync every cycle - drains the battery)</label><br>"
             "<label>API URL:<br><input id=\"setApi\" style=\"font-size:1em;width:100%;max-width:22em\" value=\"" +
@@ -4715,12 +4828,13 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "<button id=\"setSave\" style=\"font-size:1em\">Save settings</button> <span id=\"setResult\"></span></p>";
     html += "<script>function hms(v){v=+v||0;var h=Math.floor(v/3600),m=Math.floor(v%3600/60),s=v%60;"
             "return '= '+(h?h+'h ':'')+(m?m+'m ':'')+(s||(!h&&!m)?s+'s':'');}"
-            "['setCam','setSync'].forEach(function(id){var i=document.getElementById(id),o=document.getElementById(id+'H');"
+            "['setCam','setSync','setCfg'].forEach(function(id){var i=document.getElementById(id),o=document.getElementById(id+'H');"
             "var f=function(){o.textContent=hms(i.value);};i.oninput=f;f();});"
             "document.getElementById('setSave').onclick=function(){"
             "var b=new URLSearchParams();"
             "b.append('cameraIntervalS',document.getElementById('setCam').value);"
             "b.append('autoSyncPeriodS',document.getElementById('setSync').value);"
+            "b.append('configCheckIntervalS',document.getElementById('setCfg').value);"
             "b.append('supportMode',document.getElementById('setSupport').checked?'1':'0');"
             "b.append('apiUrl',document.getElementById('setApi').value.trim());"
             "post('/settings',b,'setResult');};</script>";
@@ -5017,6 +5131,11 @@ void runSetupApWindow()
             server.send(400, "text/plain", "Auto sync period must be 60-604800 seconds (1 minute to 7 days)");
             return;
         }
+        long configCheckIntervalS = server.arg("configCheckIntervalS").toInt();
+        if (configCheckIntervalS != 0 && (configCheckIntervalS < 30 || configCheckIntervalS > 86400)) {
+            server.send(400, "text/plain", "Config check interval must be 0 (off) or 30-86400 seconds");
+            return;
+        }
         if (!(apiUrl.startsWith("https://") || apiUrl.startsWith("http://")) || apiUrl.length() > 200
             || parseApiUrl(apiUrl).host.length() == 0) {
             server.send(400, "text/plain", "API URL must start with https:// (or http://) and include a host");
@@ -5024,11 +5143,12 @@ void runSetupApWindow()
         }
         deviceConfig.cameraIntervalS = (uint32_t)cameraIntervalS;
         deviceConfig.autoSyncPeriodS = (uint32_t)autoSyncPeriodS;
+        deviceConfig.configCheckIntervalS = (uint32_t)configCheckIntervalS;
         deviceConfig.supportMode = server.arg("supportMode") == "1";
         deviceConfig.apiUrl = apiUrl;
         writeDeviceConfig(deviceConfig);
-        logf("Settings set from setup AP: cameraIntervalS=%u autoSyncPeriodS=%u supportMode=%d apiUrl=%s",
-             (unsigned)deviceConfig.cameraIntervalS, (unsigned)deviceConfig.autoSyncPeriodS,
+        logf("Settings set from setup AP: cameraIntervalS=%u autoSyncPeriodS=%u configCheckIntervalS=%u supportMode=%d apiUrl=%s",
+             (unsigned)deviceConfig.cameraIntervalS, (unsigned)deviceConfig.autoSyncPeriodS, (unsigned)deviceConfig.configCheckIntervalS,
              (int)deviceConfig.supportMode, deviceConfig.apiUrl.c_str());
         server.send(200, "text/plain", "Saved - the server's values will replace these at the next successful sync");
     });

@@ -123,6 +123,11 @@ ViewData["Title"] = "Edit";
                 <input asp-for="Device.AutoSyncPeriodS" class="form-control"></input>
                 <span asp-validation-for="Device.AutoSyncPeriodS" class="text-danger"></span>
             </div>
+            <div class="form-group" class="col-md-4">
+                <label asp-for="Device.ConfigCheckIntervalS" class="control-label"></label>
+                <input asp-for="Device.ConfigCheckIntervalS" class="form-control"></input>
+                <span asp-validation-for="Device.ConfigCheckIntervalS" class="text-danger"></span>
+            </div>
             <div class="form-group" class="col-md-12">
                 <label asp-for="Device.ApiUrl" class="control-label"></label>
                 <input asp-for="Device.ApiUrl" class="form-control"></input>

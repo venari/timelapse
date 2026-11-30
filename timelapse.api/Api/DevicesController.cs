@@ -122,6 +122,7 @@ namespace timelapse.api{
                 device.LongExposureXclkHz,
                 device.GeoIntervalS,
                 device.AutoSyncPeriodS,
+                device.ConfigCheckIntervalS,
                 device.ResetSetupApAttempts,
                 LatestTelemetry = latestTelemetry,
                 LatestImage = latestImage,
@@ -173,6 +174,25 @@ namespace timelapse.api{
             await _appDbContext.SaveChangesAsync();
 
             return GetDevice(id);
+        }
+
+        // The ESP32's config-only check (DeviceConfig::configCheckIntervalS in the firmware) -
+        // between full syncs it asks for just its config here instead of pushing telemetry to get
+        // it back. Same {"device": ...} shape as the Telemetry/Image responses, so the firmware
+        // applies it the same way. Anonymous like those endpoints: devices are identified by
+        // serial number, not a login.
+        [AllowAnonymous]
+        [HttpGet("Config")]
+        public ActionResult<object> GetConfig([FromQuery] string serialNumber){
+            Device? device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == serialNumber);
+            if(device == null){
+                if(!string.IsNullOrEmpty(serialNumber) && !_appDbContext.UnregisteredDevices.Any(d => d.SerialNumber == serialNumber)){
+                    _appDbContext.UnregisteredDevices.Add(new UnregisteredDevice(){ SerialNumber = serialNumber });
+                    _appDbContext.SaveChanges();
+                }
+                return new NotFoundResult();
+            }
+            return new { device };
         }
 
         [HttpGet("UnregisteredDevices")]
