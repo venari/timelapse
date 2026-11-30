@@ -63,6 +63,14 @@
                                              // voltage rather than under load
 
 #define WIFI_CONNECT_TIMEOUT_MS 15000       // Give up on WiFi after this long
+#define CELLULAR_SIM_CHECK_TIMEOUT_MS 5000  // How long to wait for AT+CPIN? to say READY before treating the SIM as missing - see cellularConnect()
+// After CELLULAR_BACKOFF_THRESHOLD failed connects in a row, cellular isn't tried again for
+// CELLULAR_BACKOFF_BASE_S, doubling per further failure up to CELLULAR_BACKOFF_MAX_S - see
+// cellularConnect(). A failed attempt costs ~70 s awake (registration timeout); field log
+// 2026-11-30 with the SIM out: 96 of them in 8 h, ~26% duty cycle for nothing.
+#define CELLULAR_BACKOFF_THRESHOLD 3
+#define CELLULAR_BACKOFF_BASE_S    600
+#define CELLULAR_BACKOFF_MAX_S     3600
 #define CELLULAR_NET_TIMEOUT_MS 60000       // Give up waiting for LTE network attach after this long
                                              // (see cellularConnect()) - only reached when WiFi failed
 // Set to 0 to stop the firmware ever using the modem's cellular side - no LTE network attach, no
@@ -341,6 +349,11 @@ RTC_DATA_ATTR int64_t lastClockSetRealMs = 0;
 // above. RTC memory rather than CONFIG_FILE: only needs to survive deep sleep between wake cycles,
 // not a real power loss, and a device that's just power-cycled deserves a fresh attempt anyway.
 RTC_DATA_ATTR int gpsConsecutiveFailures = 0;
+
+// Cellular connect backoff - see CELLULAR_BACKOFF_THRESHOLD. RTC memory, so a power cycle (e.g.
+// after putting a SIM back in) clears it and the next wake tries straight away.
+RTC_DATA_ATTR int cellConsecutiveFailures = 0;
+RTC_DATA_ATTR time_t cellRetryNotBeforeUtc = 0;
 
 // The scheduled time (time(nullptr) epoch) of the last capture - see captureDueNow(). Kept on a
 // cameraIntervalS grid where possible rather than "when the shot actually happened", so photos
@@ -2726,11 +2739,19 @@ bool uploadPendingImages(const String &deviceId, TelemetryCounts &counts, Device
             {"Timestamp", timestamp},
         };
 
-        logf("Posting Image: %s", fieldsToJson(fields).c_str());
+        // Size and duration logged so upload speed can be read straight off the log.
+        logf("Posting Image: %s (%u bytes)", fieldsToJson(fields).c_str(), (unsigned)file.size());
+        uint32_t imagePostStartMs = millis();
 
         String responseBody;
+        size_t imageBytes = file.size();
         int statusCode = postMultipartForm(conn, config.apiUrl, "Image", fields, "File", fileBaseName(filePath), &file, responseBody);
         file.close();
+        if (statusCode == 200) {
+            uint32_t elapsedMs = millis() - imagePostStartMs;
+            logf("Image upload: %u bytes in %.1f s (%.1f KB/s)", (unsigned)imageBytes, elapsedMs / 1000.0,
+                 elapsedMs ? imageBytes / 1.024 / elapsedMs : 0.0);
+        }
 
         logApiResponse("Image", statusCode, responseBody);
 
@@ -3423,7 +3444,46 @@ void modemPowerOff()
 // A7670/SIM7600 variants this repo can also build for are not, and 3G is retired in NZ). Returns
 // true only once a PDP context is actually active. Bounded by CELLULAR_NET_TIMEOUT_MS on the
 // network-attach wait.
+bool cellularConnectAttempt(const DeviceConfig &config);
+
+// cellularConnectAttempt() behind a backoff: repeated failures (no SIM, no coverage, modem not
+// answering) space further attempts out instead of paying the ~70 s registration timeout on
+// every wake. Photos and local telemetry carry on regardless - they just queue.
 bool cellularConnect(const DeviceConfig &config)
+{
+#if CELLULAR_UPLINK_ENABLED
+    time_t now = time(nullptr);
+    if (cellRetryNotBeforeUtc != 0) {
+        if (now < cellRetryNotBeforeUtc && cellRetryNotBeforeUtc - now <= CELLULAR_BACKOFF_MAX_S) {
+            logf("Skipping cellular - backed off after %d failed connects, next try in %ld s",
+                 cellConsecutiveFailures, (long)(cellRetryNotBeforeUtc - now));
+            return false;
+        }
+        // Due again (or the clock jumped, making the stored time meaningless) - try.
+    }
+#endif
+    bool ok = cellularConnectAttempt(config);
+#if CELLULAR_UPLINK_ENABLED
+    if (ok) {
+        if (cellConsecutiveFailures >= CELLULAR_BACKOFF_THRESHOLD) {
+            logf("Cellular back after %d failed connects - backoff cleared", cellConsecutiveFailures);
+        }
+        cellConsecutiveFailures = 0;
+        cellRetryNotBeforeUtc = 0;
+    } else {
+        cellConsecutiveFailures++;
+        if (cellConsecutiveFailures >= CELLULAR_BACKOFF_THRESHOLD) {
+            int doublings = std::min(cellConsecutiveFailures - CELLULAR_BACKOFF_THRESHOLD, 8);
+            uint32_t backoffS = std::min((uint32_t)CELLULAR_BACKOFF_BASE_S << doublings, (uint32_t)CELLULAR_BACKOFF_MAX_S);
+            cellRetryNotBeforeUtc = time(nullptr) + backoffS;
+            logf("Cellular failed %d times in a row - not trying again for %u s", cellConsecutiveFailures, backoffS);
+        }
+    }
+#endif
+    return ok;
+}
+
+bool cellularConnectAttempt(const DeviceConfig &config)
 {
 #if !CELLULAR_UPLINK_ENABLED
     // See CELLULAR_UPLINK_ENABLED. Every other cellular modem call (uplinkConnected(),
@@ -3440,6 +3500,16 @@ bool cellularConnect(const DeviceConfig &config)
 
     if (!modemPowerOn()) {
         return false;
+    }
+
+    // SIM check before modem.init(), which waits ~10 s on a missing SIM and then carries on into
+    // the full CELLULAR_NET_TIMEOUT_MS registration wait regardless. A present SIM answers READY
+    // within about a second of power-on.
+    SimStatus sim = modem.getSimStatus(CELLULAR_SIM_CHECK_TIMEOUT_MS);
+    if (sim != SIM_READY) {
+        logf("No usable SIM (%s) - staying offline this cycle",
+             sim == SIM_LOCKED ? "locked - needs a PIN/PUK" : "not inserted or not ready");
+        return false;   // runWakeCycle() powers the modem down as usual
     }
     modem.init();
 
@@ -3483,7 +3553,9 @@ bool cellularConnect(const DeviceConfig &config)
 
 // Days-from-civil (Howard Hinnant's algorithm) - turns a UTC calendar date into epoch seconds
 // without depending on timegm() (not in ESP-IDF's newlib) or the process TZ (mktime()).
-time_t utcCivilToEpoch(int year, int month, int day, int hour, int minute, int second)
+// int64_t rather than time_t (32-bit here) - unsynced raw clocks can name files with dates back
+// to 1901, and the caller adds an offset that only fits in 64 bits (see onClockSyncedThisWake()).
+int64_t utcCivilToEpoch(int year, int month, int day, int hour, int minute, int second)
 {
     int y = year - (month <= 2 ? 1 : 0);
     int era = (y >= 0 ? y : y - 399) / 400;
@@ -3491,7 +3563,7 @@ time_t utcCivilToEpoch(int year, int month, int day, int hour, int minute, int s
     int doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
     int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     long epochDays = (long)era * 146097 + doe - 719468;
-    return (time_t)epochDays * 86400 + hour * 3600 + minute * 60 + second;
+    return (int64_t)epochDays * 86400 + hour * 3600 + minute * 60 + second;
 }
 
 // Sets the system clock to `utc` and logs it, tagged with where the time came from.
@@ -3572,13 +3644,16 @@ void onClockSyncedThisWake()
     gettimeofday(&tv, nullptr);
     int64_t realNowMs = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
     int64_t rawNowMs = wakeClockAnchorMs + (int64_t)(uint32_t)(millis() - wakeMillisAnchor);
-    long offsetS = (long)((realNowMs - rawNowMs + 500) / 1000);
+    // 64-bit throughout: time_t and long are 32-bit on this toolchain, and after some resets the
+    // raw clock comes up as a large negative value (field log 2026-11-30: -2143248204 s), putting
+    // real - raw past 2^31 - which used to wrap to a nonsense offset (logged as -355681107 s).
+    int64_t offsetS = (realNowMs - rawNowMs + 500) / 1000;
 
     // Whatever happens below, mark the session as synced so the next unsynced power-on starts a
     // fresh one (see updateClockSession()).
     writeClockSession(clockSessionId, tv.tv_sec);
 
-    logf("Clock synced this wake - session %u's raw clock was %ld s behind real time", clockSessionId, offsetS);
+    logf("Clock synced this wake - session %u's raw clock was %lld s behind real time", clockSessionId, (long long)offsetS);
 
     for (const char *unsyncedRoot : {UNSYNCED_CAMERA_DIR, UNSYNCED_TELEMETRY_DIR}) {
         String sessionDir = String(unsyncedRoot) + "/" + clockSessionDirName(clockSessionId);
@@ -3587,7 +3662,9 @@ void onClockSyncedThisWake()
         }
         File file = SD.open(sessionDir + "/" UNSYNCED_OFFSET_FILE, "w");
         if (file) {
-            file.println(offsetS);
+            char offsetText[24];
+            snprintf(offsetText, sizeof(offsetText), "%lld", (long long)offsetS);
+            file.println(offsetText);
             file.close();
             logf("Queued %s for re-filing", sessionDir.c_str());
         } else {
@@ -3668,7 +3745,7 @@ int reconcileUnsyncedDir(const char *unsyncedRoot, const char *destRoot, bool is
         if (!offsetFile) {
             continue;   // never synced - nothing to anchor it to
         }
-        long offsetS = offsetFile.readStringUntil('\n').toInt();
+        int64_t offsetS = strtoll(offsetFile.readStringUntil('\n').c_str(), nullptr, 10);   // 64-bit - see onClockSyncedThisWake()
         offsetFile.close();
 
         std::vector<String> filePaths;
@@ -3697,7 +3774,7 @@ int reconcileUnsyncedDir(const char *unsyncedRoot, const char *destRoot, bool is
                 continue;
             }
 
-            time_t realTime = utcCivilToEpoch(year, month, day, hour, minute, second) + offsetS;
+            time_t realTime = (time_t)(utcCivilToEpoch(year, month, day, hour, minute, second) + offsetS);
             DatedPath datedPath = datedPathForTime(realTime, sequence);
             String destDir = String(destRoot) + "/" + datedPath.dirPath;
             String destPath = destDir + "/" + datedPath.leafName + extension;
@@ -3714,7 +3791,7 @@ int reconcileUnsyncedDir(const char *unsyncedRoot, const char *destRoot, bool is
             moved++;
         }
 
-        logf("Re-filed %d unsynced files from %s (offset %ld s)", moved, sessionDir.c_str(), offsetS);
+        logf("Re-filed %d unsynced files from %s (offset %lld s)", moved, sessionDir.c_str(), (long long)offsetS);
         totalMoved += moved;
         if (stuck == 0) {
             // Everything's out - drop the offset, then let listFilesRecursive() prune the now-empty
