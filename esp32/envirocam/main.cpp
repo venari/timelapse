@@ -1457,6 +1457,31 @@ bool readWifiCredentials(String &ssid, String &password)
 
 void noteClockSetFromSource(const char *source);
 
+// Most recent STA disconnect reason (wifi_err_reason_t) and how many were reported during the
+// current connectWiFiAndSyncTime() attempt - set from the WiFi event task.
+volatile uint8_t g_wifiLastDisconnectReason = 0;
+volatile uint16_t g_wifiDisconnectCount = 0;
+
+// Plain-English version of the reasons that actually come up when joining fails, so a timeout in
+// the log says *why* (2026-12-01: an iPhone hotspot failed silently twice - wrong apostrophe in
+// the name, then no password).
+const char *wifiDisconnectReasonHint(uint8_t reason)
+{
+    switch (reason) {
+        case 0:   return "no failure reported - joined but got no IP address (DHCP)?";
+        case 201: return "NO_AP_FOUND - network name not seen: check the exact spelling (apostrophes!) and that it's 2.4 GHz (iPhone: turn on Maximize Compatibility)";
+        case 202: return "AUTH_FAIL - wrong password?";
+        case 15:  return "4WAY_HANDSHAKE_TIMEOUT - wrong password?";
+        case 204: return "HANDSHAKE_TIMEOUT - wrong password?";
+        case 2:   return "AUTH_EXPIRE - wrong password, or weak signal?";
+        case 203: return "ASSOC_FAIL - network found but refused us";
+        case 205: return "CONNECTION_FAIL - network found but couldn't connect";
+        case 200: return "BEACON_TIMEOUT - signal lost (weak signal?)";
+        case 8:   return "ASSOC_LEAVE - disconnected";
+        default:  return "see wifi_err_reason_t";
+    }
+}
+
 bool connectWiFiAndSyncTime()
 {
     String ssid, password;
@@ -1472,19 +1497,31 @@ bool connectWiFiAndSyncTime()
     uint32_t timeoutMs = knownNetwork ? WIFI_CONNECT_TIMEOUT_MS : WIFI_NEW_NETWORK_TIMEOUT_MS;
     logf("Connecting to WiFi: %s (%s%s)", ssid.c_str(), fromSd ? "set on device" : "built-in",
          knownNetwork ? "" : ", new network - allowing longer");
+    g_wifiLastDisconnectReason = 0;
+    g_wifiDisconnectCount = 0;
+    wifi_event_id_t disconnectEventId = WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+        g_wifiLastDisconnectReason = info.wifi_sta_disconnected.reason;
+        g_wifiDisconnectCount++;
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid.c_str(), password.c_str());
 
     uint32_t startTime = millis();
     while (WiFi.status() != WL_CONNECTED) {
         if (millis() - startTime > timeoutMs) {
-            logf("WiFi connect timed out after %u s!", (unsigned)(timeoutMs / 1000));
+            Serial.println();
+            WiFi.removeEvent(disconnectEventId);
+            uint8_t reason = g_wifiLastDisconnectReason;
+            logf("WiFi connect timed out after %u s! Last reason %u: %s (%u failed attempts)",
+                 (unsigned)(timeoutMs / 1000), (unsigned)reason, wifiDisconnectReasonHint(reason),
+                 (unsigned)g_wifiDisconnectCount);
             return false;
         }
         delay(250);
         Serial.print(".");   // progress dots - serial only, not worth a timestamped line each
     }
     Serial.println();
+    WiFi.removeEvent(disconnectEventId);
     logf("WiFi connected in %.1f s, IP: %s", (millis() - startTime) / 1000.0f, WiFi.localIP().toString().c_str());
     if (!knownNetwork) {
         File f = SD.open(WIFI_KNOWN_NETWORK_FILE, "w");
@@ -5253,14 +5290,33 @@ String buildStatusHtml(uint32_t windowRemainingS)
     html += "<p>WiFi network: " + htmlEscape(wifiSsid) + " (" + String(wifiFromSd ? "set on device" : "built-in") + ")<br>"
             "<input id=\"wifiSsid\" placeholder=\"Network name\" maxlength=\"32\" style=\"font-size:1em\" value=\"" + htmlEscape(wifiSsid) + "\"><br>"
             "<input id=\"wifiPass\" type=\"password\" placeholder=\"Password (blank if open)\" maxlength=\"64\" style=\"font-size:1em\"><br>"
+            "<button id=\"wifiScan\" style=\"font-size:1em\">Find networks</button> "
             "<button id=\"wifiSave\" style=\"font-size:1em\">Save WiFi</button>";
     if (wifiFromSd) {
         html += " <button id=\"wifiReset\" style=\"font-size:1em\">Use built-in network</button>";
     }
     html += " <span id=\"wifiResult\"></span></p>";
-    html += "<script>document.getElementById('wifiSave').onclick=function(){"
-            "var b=new URLSearchParams();b.append('ssid',document.getElementById('wifiSsid').value);"
-            "b.append('password',document.getElementById('wifiPass').value);post('/wifi',b,'wifiResult');};"
+    // "Find networks" (see the "/scan" handler) lists what the radio can see - tap one to fill in
+    // the name exactly, rather than typing it (an iPhone's "Leigh's iPhone" uses a curly U+2019
+    // apostrophe that's easy to get wrong). Remembers whether the picked network is secured, so
+    // saving one of those with no password gets a firmer warning.
+    html += "<div id=\"wifiList\"></div>";
+    html += "<script>var wifiSecured=null;"
+            "document.getElementById('wifiScan').onclick=function(){"
+            "var l=document.getElementById('wifiList');l.textContent='Scanning (your phone may drop off for a few seconds)...';"
+            "fetch('/scan').then(function(x){return x.json();}).then(function(nets){"
+            "l.textContent='';nets.sort(function(a,b){return b.rssi-a.rssi;});if(!nets.length){l.textContent='No 2.4 GHz networks found. iPhone hotspot: open Settings > Personal Hotspot and turn on Maximize Compatibility.';return;}"
+            "var p=document.createElement('p');p.textContent='Tap a network (2.4 GHz only - on an iPhone hotspot turn on Maximize Compatibility):';l.appendChild(p);"
+            "nets.forEach(function(n){var b=document.createElement('button');b.style.cssText='display:block;font-size:1em;margin:2px 0;text-align:left';"
+            "b.textContent=(n.secure?'\\uD83D\\uDD12 ':'')+n.ssid+'  ('+n.rssi+' dBm)';"
+            "b.onclick=function(){document.getElementById('wifiSsid').value=n.ssid;wifiSecured=n.secure;document.getElementById('wifiPass').focus();};l.appendChild(b);});"
+            "}).catch(function(e){l.textContent='Scan failed: '+e;});};"
+            "document.getElementById('wifiSave').onclick=function(){"
+            "var s=document.getElementById('wifiSsid').value,pw=document.getElementById('wifiPass').value;"
+            "if(!pw){if(wifiSecured===true){if(!confirm('\"'+s+'\" needs a password, but none was entered - it will NOT connect. Save anyway?'))return;}"
+            "else if(!confirm('No password entered - save as an open network? (iPhone hotspots and most home networks need one.)'))return;}"
+            "var b=new URLSearchParams();b.append('ssid',s);"
+            "b.append('password',pw);post('/wifi',b,'wifiResult');};"
             "var wr=document.getElementById('wifiReset');if(wr){wr.onclick=function(){"
             "if(!confirm('Forget the WiFi network set on this device and go back to the built-in one?'))return;"
             "var b=new URLSearchParams();b.append('reset','1');post('/wifi',b,'wifiResult');};}</script>";
@@ -5463,6 +5519,33 @@ void runSetupApWindow()
     // here - the radio's busy being the AP - so it's only checked for being well-formed; the next
     // wake's connectWiFiAndSyncTime() is the real test, and its result shows in the log/telemetry.
     // The password itself is never logged.
+    // Nearby networks for the setup page's "Find networks" button. Needs STA alongside the AP; the
+    // scan hops channels for a couple of seconds, which can briefly drop the phone. Mode goes
+    // back to off in the normal teardown after the window. Duplicate names (mesh nodes, several
+    // APs) merged and hidden networks skipped; the page sorts strongest first.
+    server.on("/scan", HTTP_GET, [&server]() {
+        WiFi.mode(WIFI_AP_STA);
+        int n = WiFi.scanNetworks(false, false);
+        DynamicJsonDocument doc(4096);
+        JsonArray nets = doc.to<JsonArray>();
+        std::vector<String> seen;
+        for (int i = 0; i < n && nets.size() < 25; i++) {
+            String name = WiFi.SSID(i);
+            if (name.length() == 0 || std::find(seen.begin(), seen.end(), name) != seen.end()) {
+                continue;
+            }
+            seen.push_back(name);
+            JsonObject net = nets.createNestedObject();
+            net["ssid"] = name;
+            net["rssi"] = WiFi.RSSI(i);
+            net["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+        }
+        WiFi.scanDelete();
+        logf("Setup AP WiFi scan: %d networks seen", n < 0 ? 0 : n);
+        String body;
+        serializeJson(doc, body);
+        server.send(200, "application/json", body);
+    });
     server.on("/wifi", HTTP_POST, [&server]() {
         if (server.hasArg("reset")) {
             SD.remove(WIFI_CREDENTIALS_FILE);
