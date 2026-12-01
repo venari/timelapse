@@ -63,7 +63,11 @@
                                              // before the camera/modem draw anything, so this is close to resting
                                              // voltage rather than under load
 
-#define WIFI_CONNECT_TIMEOUT_MS 15000       // Give up on WiFi after this long
+#define WIFI_CONNECT_TIMEOUT_MS 15000       // Give up on WiFi after this long, on a network we've joined before
+// ...and on one we haven't (WIFI_KNOWN_NETWORK_FILE doesn't name it) - first association with a
+// new network takes longer (full channel scan, DHCP from scratch); field 2026-12-01: >15 s.
+#define WIFI_NEW_NETWORK_TIMEOUT_MS 45000
+#define WIFI_KNOWN_NETWORK_FILE  "/wifi_known.txt"   // SSID of the last network joined successfully
 #define CELLULAR_SIM_CHECK_TIMEOUT_MS 5000  // How long to wait for AT+CPIN? to say READY before treating the SIM as missing - see cellularConnect()
 // After CELLULAR_BACKOFF_THRESHOLD failed connects in a row, cellular isn't tried again for
 // CELLULAR_BACKOFF_BASE_S, doubling per further failure up to CELLULAR_BACKOFF_MAX_S - see
@@ -1457,21 +1461,38 @@ bool connectWiFiAndSyncTime()
 {
     String ssid, password;
     bool fromSd = readWifiCredentials(ssid, password);
-    logf("Connecting to WiFi: %s (%s)", ssid.c_str(), fromSd ? "set on device" : "built-in");
+    String knownSsid;
+    File knownFile = SD.open(WIFI_KNOWN_NETWORK_FILE, "r");
+    if (knownFile) {
+        knownSsid = knownFile.readStringUntil('\n');
+        knownSsid.trim();   // println() wrote "\r\n"
+        knownFile.close();
+    }
+    bool knownNetwork = knownSsid == ssid;
+    uint32_t timeoutMs = knownNetwork ? WIFI_CONNECT_TIMEOUT_MS : WIFI_NEW_NETWORK_TIMEOUT_MS;
+    logf("Connecting to WiFi: %s (%s%s)", ssid.c_str(), fromSd ? "set on device" : "built-in",
+         knownNetwork ? "" : ", new network - allowing longer");
     WiFi.mode(WIFI_STA);
     WiFi.begin(ssid.c_str(), password.c_str());
 
     uint32_t startTime = millis();
     while (WiFi.status() != WL_CONNECTED) {
-        if (millis() - startTime > WIFI_CONNECT_TIMEOUT_MS) {
-            logLine("WiFi connect timed out!");
+        if (millis() - startTime > timeoutMs) {
+            logf("WiFi connect timed out after %u s!", (unsigned)(timeoutMs / 1000));
             return false;
         }
         delay(250);
         Serial.print(".");   // progress dots - serial only, not worth a timestamped line each
     }
     Serial.println();
-    logf("WiFi connected, IP: %s", WiFi.localIP().toString().c_str());
+    logf("WiFi connected in %.1f s, IP: %s", (millis() - startTime) / 1000.0f, WiFi.localIP().toString().c_str());
+    if (!knownNetwork) {
+        File f = SD.open(WIFI_KNOWN_NETWORK_FILE, "w");
+        if (f) {
+            f.println(ssid);
+            f.close();
+        }
+    }
 
     // Waits on SNTP's own status rather than getLocalTime(), which returns as soon as the clock
     // merely looks plausible - with a clock that was already set, that was immediately, with the
