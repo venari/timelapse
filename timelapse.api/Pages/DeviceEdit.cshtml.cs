@@ -123,6 +123,11 @@ namespace timelapse.api.Pages
                 AutoSyncPeriodS = Device.AutoSyncPeriodS,
                 ConfigCheckIntervalS = Device.ConfigCheckIntervalS,
                 ResetSetupApAttempts = Device.ResetSetupApAttempts,
+                WifiEnabled = Device.WifiEnabled,
+                CellularEnabled = Device.CellularEnabled,
+                WifiSsid = Device.WifiSsid ?? "",
+                WifiPassword = Device.WifiPassword ?? "",
+                NetworkConfigRevision = Device.NetworkConfigRevision,
                 Location = new DeviceLocationUpdateRequest{
                     LocationMoved = LocationMoved,
                     Description = LocationDescription,
@@ -138,7 +143,11 @@ namespace timelapse.api.Pages
 
             if(!result.Success){
                 foreach(var error in result.Errors){
-                    ModelState.AddModelError(error.Key, error.Value);
+                    // Network config errors are keyed by Device property name - prefix them so
+                    // they land next to their fields (asp-validation-for="Device.WifiSsid" etc.).
+                    var key = error.Key is "WifiEnabled" or "CellularEnabled" or "WifiSsid" or "WifiPassword"
+                        ? "Device." + error.Key : error.Key;
+                    ModelState.AddModelError(key, error.Value);
                 }
                 return Page();
             }

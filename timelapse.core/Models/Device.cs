@@ -77,6 +77,30 @@ public class Device
     // blank means the API stays silent on this field until someone deliberately sets it here.
     public string ApiUrl {get; set;} = "";
 
+    // Board uplinks and WiFi network ("network config"). Unlike everything above, these can also
+    // be changed on the board itself (its setup-AP page), so they sync both ways:
+    // - An edit here (DeviceUpdateService) bumps NetworkConfigRevision. The board sees a revision
+    //   newer than the one it last applied in its normal config responses, and fetches the values
+    //   from GET api/Devices/NetworkConfig.
+    // - An edit on the board is pushed to POST api/Devices/NetworkConfig and replaces whatever is
+    //   here, even if this side changed too (the board wins: whoever is standing at it knows what
+    //   actually works there). That also bumps the revision, which goes back to the board.
+    // WifiSsid "" means the board uses the network compiled into its firmware.
+    public bool WifiEnabled {get; set;} = true;
+    public bool CellularEnabled {get; set;} = true;
+    public string WifiSsid {get; set;} = "";
+    // Never serialised: every Image/Telemetry/Config response nests this whole Device object, and
+    // those endpoints are anonymous, keyed only by the serial number the board broadcasts in its
+    // setup network name. The board gets it from NetworkConfig, which checks DeviceSecretHash.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string WifiPassword {get; set;} = "";
+    public int NetworkConfigRevision {get; set;} = 0;
+    // SHA-256 (hex) of a random secret the board generates and keeps in its own flash. Set the
+    // first time the board calls NetworkConfig (trust on first use); required from then on. Clear
+    // it (set to NULL in the database) to let a replacement board for this serial register again.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DeviceSecretHash {get; set;}
+
     [System.Text.Json.Serialization.JsonIgnore]
     public List<Telemetry> Telemetries {get;} = new List<Telemetry>();
 

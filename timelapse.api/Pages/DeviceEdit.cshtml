@@ -165,6 +165,56 @@ ViewData["Title"] = "Edit";
             </div>
             <hr />
 
+            <h5>Network</h5>
+            <small class="form-text text-muted d-block mb-2">
+                These can also be changed on the board's setup page. A change made there replaces what's here.
+                A change saved here reaches the board the next time it connects.
+            </small>
+            <input type="hidden" asp-for="Device.NetworkConfigRevision" />
+            <div class="form-check" class="col-md-12">
+                <input asp-for="Device.WifiEnabled" class="form-check-input" type="checkbox" id="wifiEnabled">
+                <label class="form-check-label" asp-for="Device.WifiEnabled">WiFi enabled</label>
+            </div>
+            <div class="form-check" class="col-md-12">
+                <input asp-for="Device.CellularEnabled" class="form-check-input" type="checkbox" id="cellularEnabled">
+                <label class="form-check-label" asp-for="Device.CellularEnabled">Cellular enabled</label>
+                <span asp-validation-for="Device.CellularEnabled" class="text-danger d-block"></span>
+            </div>
+            <div class="form-group" class="col-md-6">
+                <label asp-for="Device.WifiSsid" class="control-label">WiFi network (SSID)</label>
+                <input asp-for="Device.WifiSsid" class="form-control" maxlength="32" />
+                <small class="form-text text-muted">Leave blank to use the network built into the firmware.</small>
+                <span asp-validation-for="Device.WifiSsid" class="text-danger d-block"></span>
+            </div>
+            <div class="form-group" class="col-md-6">
+                <label for="wifiPassword" class="control-label">WiFi password</label>
+                <div class="input-group">
+                    <input type="password" id="wifiPassword" name="Device.WifiPassword" value="@Model.Device.WifiPassword"
+                           class="form-control" maxlength="64" autocomplete="off" />
+                    <button type="button" class="btn btn-outline-secondary" id="wifiPasswordToggle"
+                            onclick="var p=document.getElementById('wifiPassword');var show=p.type==='password';p.type=show?'text':'password';this.textContent=show?'Hide':'Show';">Show</button>
+                </div>
+                <span asp-validation-for="Device.WifiPassword" class="text-danger d-block"></span>
+            </div>
+            <div id="networkWarning" class="alert alert-warning" style="display:none">
+                Without cellular, the board can only reach the server over WiFi. If the network name or
+                password is wrong, it won't connect again until someone fixes it on the board's setup page.
+            </div>
+            <script>
+                (function () {
+                    var cell = document.getElementById('cellularEnabled');
+                    var ssid = document.getElementById('Device_WifiSsid');
+                    var pass = document.getElementById('wifiPassword');
+                    var initial = { ssid: ssid.value, pass: pass.value };
+                    function update() {
+                        var credsChanged = ssid.value !== initial.ssid || pass.value !== initial.pass;
+                        document.getElementById('networkWarning').style.display = (!cell.checked && credsChanged) ? '' : 'none';
+                    }
+                    [cell, ssid, pass].forEach(function (el) { el.addEventListener('input', update); el.addEventListener('change', update); });
+                })();
+            </script>
+            <hr />
+
             <div class="form-check" class="col-md-12">
                 <input asp-for="LocationMoved" class="form-check-input" type="checkbox"></input>
                 <label class="form-check-label" asp-for="LocationMoved">

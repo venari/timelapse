@@ -32,6 +32,16 @@ namespace timelapse.api{
         public int ConfigCheckIntervalS {get; set;}
         public bool ResetSetupApAttempts {get; set;}
 
+        // Network config - see Device.WifiEnabled. Null leaves that field unchanged (an older
+        // client that doesn't send them can't wipe the WiFi settings).
+        public bool? WifiEnabled {get; set;}
+        public bool? CellularEnabled {get; set;}
+        public string? WifiSsid {get; set;}
+        public string? WifiPassword {get; set;}
+        // The NetworkConfigRevision the form was loaded at - if the board has pushed a change
+        // since, saving different network values is refused rather than silently undoing it.
+        public int? NetworkConfigRevision {get; set;}
+
         public DeviceLocationUpdateRequest? Location {get; set;}
     }
 

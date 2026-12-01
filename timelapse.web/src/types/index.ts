@@ -26,6 +26,13 @@ export interface Device {
   autoSyncPeriodS?: number;
   configCheckIntervalS?: number;
   resetSetupApAttempts?: boolean;
+  // Network config - can also be changed on the board's setup page (see Device.WifiEnabled in
+  // timelapse.core). The password is only included in GET /api/Devices/{id}, which needs a login.
+  wifiEnabled?: boolean;
+  cellularEnabled?: boolean;
+  wifiSsid?: string;
+  wifiPassword?: string;
+  networkConfigRevision?: number;
   latestTelemetry?: Telemetry;
   latestImage?: Image;
   deviceLocations?: DeviceLocation[];
@@ -121,6 +128,11 @@ export interface DeviceUpdateRequest {
   autoSyncPeriodS: number;
   configCheckIntervalS: number;
   resetSetupApAttempts: boolean;
+  wifiEnabled?: boolean;
+  cellularEnabled?: boolean;
+  wifiSsid?: string;
+  wifiPassword?: string;
+  networkConfigRevision?: number;
   location?: DeviceLocationUpdateRequest | null;
 }
 

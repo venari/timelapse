@@ -30,9 +30,49 @@ public class DeviceUpdateService
             }
         }
 
+        var wifiEnabled = request.WifiEnabled ?? device.WifiEnabled;
+        var cellularEnabled = request.CellularEnabled ?? device.CellularEnabled;
+        var wifiSsid = request.WifiSsid ?? device.WifiSsid ?? "";
+        var wifiPassword = request.WifiPassword ?? device.WifiPassword ?? "";
+        bool networkChanged = wifiEnabled != device.WifiEnabled || cellularEnabled != device.CellularEnabled
+            || wifiSsid != (device.WifiSsid ?? "") || wifiPassword != (device.WifiPassword ?? "");
+
+        if (networkChanged && request.NetworkConfigRevision.HasValue
+            && request.NetworkConfigRevision.Value != device.NetworkConfigRevision)
+        {
+            result.Errors["WifiSsid"] = "The network settings have changed since this page was loaded (probably from the board's setup page). Reload the page and make your change again.";
+        }
+        else if (networkChanged)
+        {
+            // Turning both off from here would leave the board unable to ever connect again to be
+            // told otherwise - only someone at the board (its setup page) can do that.
+            if (!wifiEnabled && !cellularEnabled)
+            {
+                result.Errors["CellularEnabled"] = "WiFi and cellular can't both be turned off from here - the board would never connect again to pick up a change. Use the board's setup page if you really mean it.";
+            }
+            // Same limits the board's setup page uses (802.11 SSID, WPA2 passphrase).
+            if (wifiSsid.Length > 32)
+            {
+                result.Errors["WifiSsid"] = "WiFi network name can be at most 32 characters";
+            }
+            if (wifiPassword.Length > 0 && (wifiPassword.Length < 8 || wifiPassword.Length > 64))
+            {
+                result.Errors["WifiPassword"] = "WiFi password must be empty (open network) or 8-64 characters";
+            }
+        }
+
         if (result.Errors.Count > 0)
         {
             return result;
+        }
+
+        if (networkChanged)
+        {
+            device.WifiEnabled = wifiEnabled;
+            device.CellularEnabled = cellularEnabled;
+            device.WifiSsid = wifiSsid;
+            device.WifiPassword = wifiPassword;
+            device.NetworkConfigRevision++;
         }
 
         device.Name = request.Name;

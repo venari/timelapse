@@ -32,6 +32,7 @@
 #include <sys/time.h>
 #include <esp_sntp.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <vector>
 #include <algorithm>
 #include <cstdarg>
@@ -125,6 +126,7 @@
 #define COUNTS_FILE              "/counts.txt"  // Running pending/uploaded totals, kept up to date incrementally
                                                  // instead of scanning directories (which gets slow with thousands of files)
 
+#define NETWORK_CONFIG_STATE_FILE "/netcfg.json"  // {"revision","dirty"} - two-way WiFi/uplink sync with the API, see syncNetworkConfig()
 #define WIFI_CREDENTIALS_FILE    "/wifi.json"   // {"ssid","password"} set from the setup AP page - overrides secrets.cpp's WIFI_SSID/WIFI_PASSWORD when present, see readWifiCredentials()
 #define CONFIG_FILE              "/config.json" // Local cache of the device config the API hands back on every upload
 
@@ -598,6 +600,10 @@ struct ApiConnection {
 // is torn down (closing a cellular client needs the modem still answering AT).
 ApiConnection g_apiConn;
 
+// The API's Device.NetworkConfigRevision, as last seen in a config response this wake (-1 = not
+// seen: no response yet, or an API too old to have it) - see syncNetworkConfig().
+long g_serverNetworkRevision = -1;
+
 // Set when uploadPendingCoreDumps() gets one through this wake - see uploadPendingLogs(), which
 // always sends the log then, since it's the context for the crash.
 bool g_coreDumpUploadedThisWake = false;
@@ -949,6 +955,7 @@ void set_device_to_sleep()
 // since setupSD() below calls both before their definitions further down this file.
 void ensureDirExists(const String &path);
 void rotateLogIfNeeded();
+void markNetworkConfigChangedOnBoard();
 time_t readLastSyncTime();
 
 // Needed here since uploadPendingTelemetry()/uploadPendingImages() below call
@@ -1387,6 +1394,9 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
         return;
     }
     lastConfigCheckUtc = time(nullptr);   // any config delivery counts as a check - see configCheckDue()
+    if (!device["networkConfigRevision"].isNull()) {
+        g_serverNetworkRevision = device["networkConfigRevision"].as<long>();
+    }
 
     DeviceConfig newConfig = config;
     applyConfigFields(device, newConfig);
@@ -2242,9 +2252,10 @@ int readHttpResponse(ApiConnection &conn, Client &client, String &responseBody)
     return statusCode;
 }
 
+// extraHeaders: complete "Name: value\r\n" lines, e.g. the device secret (see deviceSecretHeader()).
 int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &endpoint, const std::vector<HttpFormField> &fields,
                        const String &fileFieldName, const String &fileName, File *file, String &responseBody,
-                       size_t fileLength = 0, const String &contentType = "image/jpeg")
+                       size_t fileLength = 0, const String &contentType = "image/jpeg", const String &extraHeaders = "")
 {
     ParsedUrl api = parseApiUrl(apiUrl);
     String path = api.path;
@@ -2293,6 +2304,7 @@ int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &e
     head += "Host: " + api.host + "\r\n";
     head += "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n";
     head += "Content-Length: " + String((unsigned)contentLength) + "\r\n";
+    head += extraHeaders;
     head += "Connection: keep-alive\r\n\r\n";
     head += startPart;
     bool writeOk = clientWriteAll(client, head);
@@ -2328,7 +2340,8 @@ int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &e
 // GET <apiUrl><endpointAndQuery> - endpointAndQuery is already URL-encoded by the caller. Returns
 // the HTTP status code (0 if the connection itself failed) and the body via responseBody. Reuses
 // `conn` the same way postMultipartForm() does.
-int getApi(ApiConnection &conn, const String &apiUrl, const String &endpointAndQuery, String &responseBody)
+int getApi(ApiConnection &conn, const String &apiUrl, const String &endpointAndQuery, String &responseBody,
+           const String &extraHeaders = "")
 {
     ParsedUrl api = parseApiUrl(apiUrl);
     String path = api.path;
@@ -2346,7 +2359,7 @@ int getApi(ApiConnection &conn, const String &apiUrl, const String &endpointAndQ
     }
     Client &client = *clientPtr;
 
-    String head = "GET " + path + " HTTP/1.1\r\nHost: " + api.host + "\r\nConnection: keep-alive\r\n\r\n";
+    String head = "GET " + path + " HTTP/1.1\r\nHost: " + api.host + "\r\n" + extraHeaders + "Connection: keep-alive\r\n\r\n";
     if (!clientWriteAll(client, head)) {
         closeApiConnection(conn);
         conn.isOpen = false;
@@ -4596,6 +4609,194 @@ void checkConfigOnly(const String &deviceId, DeviceConfig &config)
     }
 }
 
+// ---- Two-way network config sync (WiFi/cellular on-off + WiFi network) ----
+// Changeable both here (the setup page) and on the website (see Device.WifiEnabled in
+// timelapse.core). NETWORK_CONFIG_STATE_FILE holds the server revision last applied or pushed,
+// and whether the setup page has changed anything since. A change made here is pushed and wins
+// over anything changed on the website meanwhile; otherwise a newer server revision (seen in any
+// config response) is fetched and applied. Both NetworkConfig endpoints need the device secret.
+struct NetworkConfigState {
+    long revision = 0;
+    bool dirty = true;   // no file yet (first boot on this firmware): push so the website shows it
+};
+
+NetworkConfigState readNetworkConfigState()
+{
+    NetworkConfigState state;
+    File file = SD.open(NETWORK_CONFIG_STATE_FILE, "r");
+    if (!file) {
+        return state;
+    }
+    DynamicJsonDocument doc(128);
+    DeserializationError err = deserializeJson(doc, file);
+    file.close();
+    if (!err) {
+        state.revision = doc["revision"] | 0L;
+        state.dirty = doc["dirty"] | true;
+    }
+    return state;
+}
+
+void writeNetworkConfigState(const NetworkConfigState &state)
+{
+    DynamicJsonDocument doc(128);
+    doc["revision"] = state.revision;
+    doc["dirty"] = state.dirty;
+    File file = SD.open(NETWORK_CONFIG_STATE_FILE, "w");
+    if (!file) {
+        logLine("Failed to write " NETWORK_CONFIG_STATE_FILE "!");
+        return;
+    }
+    serializeJson(doc, file);
+    file.close();
+}
+
+// Called by the setup page's /wifi and /uplinks handlers.
+void markNetworkConfigChangedOnBoard()
+{
+    NetworkConfigState state = readNetworkConfigState();
+    state.dirty = true;
+    writeNetworkConfigState(state);
+}
+
+// 64 hex chars, made once and kept in NVS (flash) rather than on the SD card - it survives an SD
+// swap, which would otherwise lock this board out (the API remembers the first secret it sees for
+// a serial number). Made lazily, on a connected wake, when the radio is feeding the RNG.
+String deviceSecretHeader()
+{
+    static String header;
+    if (header.length() > 0) {
+        return header;
+    }
+    Preferences prefs;
+    prefs.begin("envirocam", false);
+    String secret = prefs.getString("devsecret", "");
+    if (secret.length() != 64) {
+        uint8_t bytes[32];
+        esp_fill_random(bytes, sizeof(bytes));
+        char hex[65];
+        for (int i = 0; i < 32; i++) {
+            snprintf(hex + i * 2, 3, "%02x", bytes[i]);
+        }
+        secret = hex;
+        prefs.putString("devsecret", secret);
+        logLine("Generated a new device secret");
+    }
+    prefs.end();
+    header = "X-Device-Secret: " + secret + "\r\n";
+    return header;
+}
+
+// Applies a NetworkConfig response body - returns false (nothing changed) if it won't parse.
+bool applyNetworkConfigResponse(const String &body, NetworkConfigState &state)
+{
+    DynamicJsonDocument doc(512);
+    if (deserializeJson(doc, body)) {
+        logLine("Network config: unreadable response");
+        return false;
+    }
+    long revision = doc["networkConfigRevision"] | -1L;
+    if (revision < 0) {
+        logLine("Network config: response had no revision");
+        return false;
+    }
+    bool wifiEnabled = doc["wifiEnabled"] | true;
+    bool cellularEnabled = doc["cellularEnabled"] | true;
+    String ssid = doc["wifiSsid"] | "";
+    String password = doc["wifiPassword"] | "";
+
+    state.revision = revision;
+    if (!wifiEnabled && !cellularEnabled) {
+        // The website refuses this; only a push from this board's own setup page could produce
+        // it, and then it already matches. Never act on it from the server.
+        logLine("Network config: server says both uplinks off - ignoring");
+        return true;
+    }
+    if (wifiEnabled != deviceConfig.wifiEnabled || cellularEnabled != deviceConfig.cellularEnabled) {
+        deviceConfig.wifiEnabled = wifiEnabled;
+        deviceConfig.cellularEnabled = cellularEnabled;
+        writeDeviceConfig(deviceConfig);
+    }
+    String curSsid, curPassword;
+    bool curFromSd = readWifiCredentials(curSsid, curPassword);
+    if (ssid.length() == 0) {
+        if (curFromSd) {
+            SD.remove(WIFI_CREDENTIALS_FILE);
+        }
+    } else if (!curFromSd || ssid != curSsid || password != curPassword) {
+        DynamicJsonDocument creds(256);
+        creds["ssid"] = ssid;
+        creds["password"] = password;
+        File file = SD.open(WIFI_CREDENTIALS_FILE, "w");
+        if (file) {
+            serializeJson(creds, file);
+            file.close();
+        } else {
+            logLine("Failed to write " WIFI_CREDENTIALS_FILE "!");
+        }
+    }
+    logf("Network config revision %ld applied from server: WiFi %s, cellular %s, network %s",
+         revision, wifiEnabled ? "on" : "off", cellularEnabled ? "on" : "off",
+         ssid.length() ? ("\"" + ssid + "\"").c_str() : "built-in");
+    return true;
+}
+
+// Run at the end of a connected wake, after any config response has been seen. New WiFi details
+// take effect from the next wake's connection.
+void syncNetworkConfig(const String &deviceId, const DeviceConfig &config)
+{
+    if (!uplinkConnected()) {
+        return;
+    }
+    NetworkConfigState state = readNetworkConfigState();
+    String body;
+
+    if (state.dirty) {
+        String ssid, password;
+        bool fromSd = readWifiCredentials(ssid, password);
+        if (!fromSd) {
+            ssid = "";       // built-in network - never send the compiled-in password up
+            password = "";
+        }
+        std::vector<HttpFormField> fields = {
+            {"SerialNumber", deviceId},
+            {"WifiEnabled", config.wifiEnabled ? "true" : "false"},
+            {"CellularEnabled", config.cellularEnabled ? "true" : "false"},
+            {"WifiSsid", ssid},
+            {"WifiPassword", password},
+        };
+        logLine("Pushing network config changed on the board");
+        int status = postMultipartForm(g_apiConn, config.apiUrl, "Devices/NetworkConfig", fields, "", "", nullptr, body,
+                                       0, "image/jpeg", deviceSecretHeader());
+        if (status == 200) {
+            DynamicJsonDocument doc(512);
+            if (!deserializeJson(doc, body) && !doc["networkConfigRevision"].isNull()) {
+                state.revision = doc["networkConfigRevision"].as<long>();
+                state.dirty = false;
+                writeNetworkConfigState(state);
+                logf("Network config pushed - server now at revision %ld", state.revision);
+            }
+        } else {
+            logf("Network config push failed (status %d) - will retry next connected wake", status);
+        }
+        return;
+    }
+
+    if (g_serverNetworkRevision < 0 || g_serverNetworkRevision <= state.revision) {
+        return;   // nothing newer on the server (or no config response seen this wake)
+    }
+    logf("Server has network config revision %ld (have %ld) - fetching", g_serverNetworkRevision, state.revision);
+    int status = getApi(g_apiConn, config.apiUrl, "Devices/NetworkConfig?serialNumber=" + deviceId, body, deviceSecretHeader());
+    if (status != 200) {
+        logf("Network config fetch failed (status %d)%s", status,
+             status == 403 ? " - server has a different secret for this serial (clear Device.DeviceSecretHash if this board replaced another)" : "");
+        return;
+    }
+    if (applyNetworkConfigResponse(body, state)) {
+        writeNetworkConfigState(state);
+    }
+}
+
 void runWakeCycle()
 {
     // Turn on the camera power
@@ -4838,6 +5039,10 @@ void runWakeCycle()
     // Power the modem down - it may have been brought up for GPS (updateGeoLocationIfDue) and/or
     // the cellular uplink (cellularConnect). No-op if it was never powered on this cycle. It's a
     // separate power domain from the ESP32, so skipping this leaves it draining through deep sleep.
+    // Last thing over the uplink, so it sees the revision from any config response this wake.
+    syncNetworkConfig(getDeviceId(), deviceConfig);
+    g_serverNetworkRevision = -1;
+
     // The one close for the shared connection (see g_apiConn) - before the modem goes down.
     closeApiConnection(g_apiConn);
     g_coreDumpUploadedThisWake = false;   // support mode re-runs this without a reboot
@@ -5240,6 +5445,7 @@ void runSetupApWindow()
     server.on("/wifi", HTTP_POST, [&server]() {
         if (server.hasArg("reset")) {
             SD.remove(WIFI_CREDENTIALS_FILE);
+            markNetworkConfigChangedOnBoard();
             logLine("WiFi override cleared from setup AP - back to built-in network");
             server.send(200, "text/plain", String("Cleared - will use built-in network \"") + WIFI_SSID + "\" from the next wake");
             return;
@@ -5269,6 +5475,7 @@ void runSetupApWindow()
         }
         serializeJson(doc, file);
         file.close();
+        markNetworkConfigChangedOnBoard();
         logf("WiFi network set from setup AP: \"%s\" (%s)", ssid.c_str(), password.length() ? "with password" : "open");
         server.send(200, "text/plain", "Saved - will join \"" + ssid + "\" from the next wake");
     });
@@ -5319,6 +5526,7 @@ void runSetupApWindow()
         deviceConfig.wifiEnabled = server.arg("wifi") == "1";
         deviceConfig.cellularEnabled = server.arg("cellular") == "1";
         writeDeviceConfig(deviceConfig);
+        markNetworkConfigChangedOnBoard();
         logf("Uplinks set from setup AP: WiFi %s, cellular %s", deviceConfig.wifiEnabled ? "on" : "off",
              deviceConfig.cellularEnabled ? "on" : "off");
         bool anyOn = deviceConfig.wifiEnabled || (deviceConfig.cellularEnabled && CELLULAR_UPLINK_ENABLED);

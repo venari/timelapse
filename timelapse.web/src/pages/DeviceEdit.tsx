@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import axios from 'axios';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm, Controller } from 'react-hook-form';
@@ -12,8 +13,22 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { DeviceLocationMap } from '@/components/DeviceLocationMap';
-import { Loader2 } from 'lucide-react';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { DeviceUpdateRequest } from '@/types';
+
+// The API answers a rejected save with 400 and a {field: message} object (DeviceUpdateService) -
+// show those messages rather than axios's generic "Request failed with status code 400".
+function saveErrorMessage(error: unknown): string {
+  if (axios.isAxiosError(error) && error.response?.data && typeof error.response.data === 'object') {
+    const messages = Object.values(error.response.data as Record<string, unknown>).filter(
+      (m): m is string => typeof m === 'string'
+    );
+    if (messages.length > 0) {
+      return messages.join(' ');
+    }
+  }
+  return error instanceof Error ? error.message : 'Failed to save device';
+}
 
 const locationSchema = z
   .object({
@@ -62,6 +77,13 @@ const deviceEditSchema = z.object({
   autoSyncPeriodS: z.number().int(),
   configCheckIntervalS: z.number().int().min(0),
   resetSetupApAttempts: z.boolean(),
+  wifiEnabled: z.boolean(),
+  cellularEnabled: z.boolean(),
+  wifiSsid: z.string().max(32, 'At most 32 characters'),
+  wifiPassword: z
+    .string()
+    .refine((p) => p.length === 0 || (p.length >= 8 && p.length <= 64), 'Empty (open network) or 8-64 characters'),
+  networkConfigRevision: z.number().int(),
   location: locationSchema,
 });
 
@@ -92,6 +114,11 @@ const emptyDefaults: DeviceEditForm = {
   autoSyncPeriodS: 300,
   configCheckIntervalS: 0,
   resetSetupApAttempts: false,
+  wifiEnabled: true,
+  cellularEnabled: true,
+  wifiSsid: '',
+  wifiPassword: '',
+  networkConfigRevision: 0,
   location: {
     locationMoved: false,
     description: '',
@@ -178,6 +205,11 @@ export function DeviceEdit() {
       autoSyncPeriodS: device.autoSyncPeriodS ?? emptyDefaults.autoSyncPeriodS,
       configCheckIntervalS: device.configCheckIntervalS ?? emptyDefaults.configCheckIntervalS,
       resetSetupApAttempts: device.resetSetupApAttempts ?? emptyDefaults.resetSetupApAttempts,
+      wifiEnabled: device.wifiEnabled ?? emptyDefaults.wifiEnabled,
+      cellularEnabled: device.cellularEnabled ?? emptyDefaults.cellularEnabled,
+      wifiSsid: device.wifiSsid ?? emptyDefaults.wifiSsid,
+      wifiPassword: device.wifiPassword ?? emptyDefaults.wifiPassword,
+      networkConfigRevision: device.networkConfigRevision ?? emptyDefaults.networkConfigRevision,
       location: {
         locationMoved: false,
         description: currentLocation?.description ?? '',
@@ -202,6 +234,14 @@ export function DeviceEdit() {
   const onSubmit = (values: DeviceEditForm) => {
     mutation.mutate(values as DeviceUpdateRequest);
   };
+
+  const [showWifiPassword, setShowWifiPassword] = useState(false);
+  const wifiEnabled = watch('wifiEnabled');
+  const cellularEnabled = watch('cellularEnabled');
+  const wifiSsid = watch('wifiSsid');
+  const wifiPassword = watch('wifiPassword');
+  const wifiCredsChanged =
+    !!device && (wifiSsid !== (device.wifiSsid ?? '') || wifiPassword !== (device.wifiPassword ?? ''));
 
   const wideAngle = watch('wideAngle');
   const latitude = watch('location.latitude') ?? null;
@@ -397,6 +437,76 @@ export function DeviceEdit() {
 
         <Card>
           <CardHeader>
+            <CardTitle>Network</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              These can also be changed on the board's setup page. A change made there replaces
+              what's here. A change saved here reaches the board the next time it connects.
+            </p>
+            {(
+              [
+                ['wifiEnabled', 'WiFi Enabled'],
+                ['cellularEnabled', 'Cellular Enabled'],
+              ] as const
+            ).map(([field, label]) => (
+              <div key={field} className="flex items-center justify-between">
+                <Label htmlFor={field}>{label}</Label>
+                <Controller
+                  name={field}
+                  control={control}
+                  render={({ field: { value, onChange } }) => (
+                    <Switch id={field} checked={value} onCheckedChange={onChange} />
+                  )}
+                />
+              </div>
+            ))}
+            {!wifiEnabled && !cellularEnabled && (
+              <p className="text-sm text-destructive">
+                WiFi and cellular can't both be turned off from here: the board would never connect
+                again to pick up a change. Only the board's setup page can do that.
+              </p>
+            )}
+            <div className="space-y-2">
+              <Label htmlFor="wifiSsid">WiFi Network (SSID)</Label>
+              <Input id="wifiSsid" maxLength={32} autoComplete="off" {...register('wifiSsid')} />
+              <p className="text-sm text-muted-foreground">Leave blank to use the network built into the firmware.</p>
+              {errors.wifiSsid && <p className="text-sm text-destructive">{errors.wifiSsid.message}</p>}
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="wifiPassword">WiFi Password</Label>
+              <div className="flex gap-2">
+                <Input
+                  id="wifiPassword"
+                  type={showWifiPassword ? 'text' : 'password'}
+                  maxLength={64}
+                  autoComplete="new-password"
+                  {...register('wifiPassword')}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setShowWifiPassword((s) => !s)}
+                  aria-label={showWifiPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showWifiPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </Button>
+              </div>
+              {errors.wifiPassword && <p className="text-sm text-destructive">{errors.wifiPassword.message}</p>}
+            </div>
+            {!cellularEnabled && wifiCredsChanged && (
+              <p className="text-sm text-amber-600">
+                Without cellular, the board can only reach the server over WiFi. If the network name
+                or password is wrong, it won't connect again until someone fixes it on the board's
+                setup page.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
             <CardTitle>Location</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -494,7 +604,7 @@ export function DeviceEdit() {
 
         {mutation.isError && (
           <p className="text-sm text-destructive">
-            {mutation.error instanceof Error ? mutation.error.message : 'Failed to save device'}
+            {saveErrorMessage(mutation.error)}
           </p>
         )}
 

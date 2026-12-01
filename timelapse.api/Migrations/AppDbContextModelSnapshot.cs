@@ -311,6 +311,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("camera_interval_s");
 
+                    b.Property<bool>("CellularEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("cellular_enabled");
+
                     b.Property<int>("ConfigCheckIntervalS")
                         .HasColumnType("integer")
                         .HasColumnName("config_check_interval_s");
@@ -327,6 +331,10 @@ namespace timelapse.api.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("description");
+
+                    b.Property<string>("DeviceSecretHash")
+                        .HasColumnType("text")
+                        .HasColumnName("device_secret_hash");
 
                     b.Property<bool>("EnableLongExposureAtNight")
                         .HasColumnType("boolean")
@@ -356,6 +364,10 @@ namespace timelapse.api.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("name");
+
+                    b.Property<int>("NetworkConfigRevision")
+                        .HasColumnType("integer")
+                        .HasColumnName("network_config_revision");
 
                     b.Property<bool>("PowerOff")
                         .HasColumnType("boolean")
@@ -402,6 +414,20 @@ namespace timelapse.api.Migrations
                     b.Property<bool>("WideAngle")
                         .HasColumnType("boolean")
                         .HasColumnName("wide_angle");
+
+                    b.Property<bool>("WifiEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("wifi_enabled");
+
+                    b.Property<string>("WifiPassword")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("wifi_password");
+
+                    b.Property<string>("WifiSsid")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("wifi_ssid");
 
                     b.HasKey("Id")
                         .HasName("pk_devices");

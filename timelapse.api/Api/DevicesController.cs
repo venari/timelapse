@@ -124,6 +124,13 @@ namespace timelapse.api{
                 device.AutoSyncPeriodS,
                 device.ConfigCheckIntervalS,
                 device.ResetSetupApAttempts,
+                // Network config - see Device.WifiEnabled. The password is included here (this
+                // endpoint needs a login) so the edit page can show it.
+                device.WifiEnabled,
+                device.CellularEnabled,
+                device.WifiSsid,
+                device.WifiPassword,
+                device.NetworkConfigRevision,
                 LatestTelemetry = latestTelemetry,
                 LatestImage = latestImage,
                 DeviceLocations = deviceLocations
@@ -193,6 +200,82 @@ namespace timelapse.api{
                 return new NotFoundResult();
             }
             return new { device };
+        }
+
+        // The board's half of the two-way network config sync - see Device.WifiEnabled. Both need
+        // the board's secret in the X-Device-Secret header: the first secret presented for a
+        // serial number is remembered (its hash), and from then on only that board gets through.
+        const string DeviceSecretHeader = "X-Device-Secret";
+
+        [AllowAnonymous]
+        [HttpGet("NetworkConfig")]
+        public ActionResult<object> GetNetworkConfig([FromQuery] string serialNumber,
+                [FromHeader(Name = DeviceSecretHeader)] string? deviceSecret){
+            Device? device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == serialNumber);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            var denied = CheckDeviceSecret(device, deviceSecret);
+            if(denied != null){
+                return denied;
+            }
+            _appDbContext.SaveChanges();   // in case the secret was just registered
+            return NetworkConfigResult(device);
+        }
+
+        // A change made on the board's setup page. The board wins - this replaces whatever is
+        // stored even if it was edited here since (see Device.WifiEnabled for why), and isn't
+        // held to the both-off rule DeviceUpdateService applies to edits from the website: it's
+        // a report of how the board is actually set up.
+        [AllowAnonymous]
+        [HttpPost("NetworkConfig")]
+        public ActionResult<object> PostNetworkConfig([FromForm] NetworkConfigPostModel model,
+                [FromHeader(Name = DeviceSecretHeader)] string? deviceSecret){
+            Device? device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == model.SerialNumber);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            var denied = CheckDeviceSecret(device, deviceSecret);
+            if(denied != null){
+                return denied;
+            }
+            device.WifiEnabled = model.WifiEnabled;
+            device.CellularEnabled = model.CellularEnabled;
+            device.WifiSsid = model.WifiSsid ?? "";
+            device.WifiPassword = model.WifiPassword ?? "";
+            device.NetworkConfigRevision++;
+            _appDbContext.SaveChanges();
+            _logger.LogInformation($"Device {device.Id} pushed network config, now revision {device.NetworkConfigRevision}");
+            return NetworkConfigResult(device);
+        }
+
+        private static object NetworkConfigResult(Device device) => new {
+            device.WifiEnabled,
+            device.CellularEnabled,
+            WifiSsid = device.WifiSsid ?? "",
+            WifiPassword = device.WifiPassword ?? "",
+            device.NetworkConfigRevision
+        };
+
+        // Null when the secret checks out (registering it if this device has none yet).
+        private ActionResult? CheckDeviceSecret(Device device, string? deviceSecret){
+            if(string.IsNullOrEmpty(deviceSecret) || deviceSecret.Length < 32){
+                return new UnauthorizedResult();
+            }
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(deviceSecret)));
+            if(string.IsNullOrEmpty(device.DeviceSecretHash)){
+                device.DeviceSecretHash = hash;
+                _logger.LogInformation($"Device {device.Id} registered its device secret");
+                return null;
+            }
+            bool match = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                System.Text.Encoding.ASCII.GetBytes(hash), System.Text.Encoding.ASCII.GetBytes(device.DeviceSecretHash));
+            if(!match){
+                _logger.LogWarning($"Device {device.Id}: wrong device secret on NetworkConfig");
+                return new StatusCodeResult(403);
+            }
+            return null;
         }
 
         [HttpGet("UnregisteredDevices")]
