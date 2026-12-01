@@ -5143,7 +5143,9 @@ String buildStatusHtml(uint32_t windowRemainingS)
 
     // The viewport tag matters more than the font-size below - without it iOS Safari renders at
     // desktop width and shrinks the whole page to fit, which would undo any font-size increase.
-    String html = "<html><head><title>EnviroCam Status</title>"
+    // charset matters: without it phones decoded UTF-8 network names as Windows-1252 (an iPhone's
+    // curly apostrophe showed as "â€™"), and re-saving the form would have stored that garbage.
+    String html = "<html><head><meta charset=\"utf-8\"><title>EnviroCam Status</title>"
                   "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
                   "<style>body{font-size:1.4em}</style>"
                   "</head><body>";
@@ -5306,9 +5308,10 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "var l=document.getElementById('wifiList');l.textContent='Scanning (your phone may drop off for a few seconds)...';"
             "fetch('/scan').then(function(x){return x.json();}).then(function(nets){"
             "l.textContent='';nets.sort(function(a,b){return b.rssi-a.rssi;});if(!nets.length){l.textContent='No 2.4 GHz networks found. iPhone hotspot: open Settings > Personal Hotspot and turn on Maximize Compatibility.';return;}"
-            "var p=document.createElement('p');p.textContent='Tap a network (2.4 GHz only - on an iPhone hotspot turn on Maximize Compatibility):';l.appendChild(p);"
+            "var p=document.createElement('p');p.textContent='Tap a network (2.4 GHz only - on an iPhone hotspot turn on Maximize Compatibility). '"
+            "+'\"Seen earlier\" networks were visible when this setup window opened but not now - an iPhone hides its own hotspot while it is connected to this camera.';l.appendChild(p);"
             "nets.forEach(function(n){var b=document.createElement('button');b.style.cssText='display:block;font-size:1em;margin:2px 0;text-align:left';"
-            "b.textContent=(n.secure?'\\uD83D\\uDD12 ':'')+n.ssid+'  ('+n.rssi+' dBm)';"
+            "b.textContent=(n.secure?'\\uD83D\\uDD12 ':'')+n.ssid+'  ('+n.rssi+' dBm'+(n.now?'':', seen earlier')+')';"
             "b.onclick=function(){document.getElementById('wifiSsid').value=n.ssid;wifiSecured=n.secure;document.getElementById('wifiPass').focus();};l.appendChild(b);});"
             "}).catch(function(e){l.textContent='Scan failed: '+e;});};"
             "document.getElementById('wifiSave').onclick=function(){"
@@ -5346,6 +5349,55 @@ String buildStatusHtml(uint32_t windowRemainingS)
     return html;
 }
 
+// Networks seen during this setup window. Kept across scans because an iPhone turns its WiFi
+// hotspot off while it's joined to another network - this one - so a scan made from the page can
+// never see the very hotspot the installer is trying to use. The scan started as the window opens
+// (before the phone joins) catches it.
+struct SetupScanNet {
+    String ssid;
+    int32_t rssi;
+    bool secure;
+    bool seenInLatest;
+};
+std::vector<SetupScanNet> setupScanCache;
+
+// Merges a finished scan's results (n = scanNetworks()/scanComplete() result; nothing happens
+// for a negative "still running"/"failed" value) into setupScanCache and frees them. latest:
+// mark only these as "seen now" (a scan the page asked for).
+void setupScanCollect(int n, bool latest)
+{
+    if (n < 0) {
+        return;
+    }
+    if (latest) {
+        for (SetupScanNet &net : setupScanCache) {
+            net.seenInLatest = false;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        String name = WiFi.SSID(i);
+        if (name.length() == 0) {
+            continue;   // hidden network
+        }
+        int32_t rssi = WiFi.RSSI(i);
+        bool secure = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+        auto it = std::find_if(setupScanCache.begin(), setupScanCache.end(),
+                               [&name](const SetupScanNet &net) { return net.ssid == name; });
+        if (it == setupScanCache.end()) {
+            setupScanCache.push_back({name, rssi, secure, latest});
+        } else {
+            if (latest && !it->seenInLatest) {
+                it->rssi = rssi;   // first sighting in this scan - replace the old reading
+            } else {
+                it->rssi = std::max(it->rssi, rssi);
+            }
+            it->secure = secure;
+            it->seenInLatest = it->seenInLatest || latest;
+        }
+    }
+    WiFi.scanDelete();
+}
+
 // A temporary local WiFi hotspot + the status page above - entirely offline, no cellular or
 // internet WiFi required - so an installer can confirm the camera's working right where they're
 // standing. See SETUP_AP_* and the comment on setup()'s call to this. Runs for
@@ -5368,8 +5420,12 @@ void runSetupApWindow()
     }
 
     String ssid = String(SETUP_AP_SSID_PREFIX) + getDeviceId();
-    WiFi.mode(WIFI_AP);
+    // AP+STA (not just AP) so the window can scan for networks - see setupScanCache. The first
+    // scan runs in the background right away, before a phone has had time to join.
+    WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(ssid.c_str(), SETUP_AP_PASSWORD);
+    setupScanCache.clear();
+    WiFi.scanNetworks(true, false);
     logf("Setup AP \"%s\" (password \"%s\") up at %s for %lu seconds - connect to check status",
          ssid.c_str(), SETUP_AP_PASSWORD, WiFi.softAPIP().toString().c_str(), SETUP_AP_WINDOW_MS / 1000);
 
@@ -5454,7 +5510,7 @@ void runSetupApWindow()
     server.on("/", HTTP_GET, [&server, start]() {
         uint32_t elapsedMs = millis() - start;
         uint32_t remainingS = (elapsedMs < SETUP_AP_WINDOW_MS) ? (SETUP_AP_WINDOW_MS - elapsedMs) / 1000 : 0;
-        server.send(200, "text/html", buildStatusHtml(remainingS));
+        server.send(200, "text/html; charset=utf-8", buildStatusHtml(remainingS));
     });
     // See buildStatusHtml()'s "Set clock from this phone" button. Treated like the GPS clock
     // source: sets the clock (so this boot's remaining telemetry and every later capture get real
@@ -5519,29 +5575,30 @@ void runSetupApWindow()
     // here - the radio's busy being the AP - so it's only checked for being well-formed; the next
     // wake's connectWiFiAndSyncTime() is the real test, and its result shows in the log/telemetry.
     // The password itself is never logged.
-    // Nearby networks for the setup page's "Find networks" button. Needs STA alongside the AP; the
-    // scan hops channels for a couple of seconds, which can briefly drop the phone. Mode goes
-    // back to off in the normal teardown after the window. Duplicate names (mesh nodes, several
-    // APs) merged and hidden networks skipped; the page sorts strongest first.
+    // Nearby networks for the setup page's "Find networks" button: a fresh scan merged with
+    // everything seen since the window opened (see setupScanCollect()). The scan hops channels for
+    // a couple of seconds, which can briefly drop the phone.
     server.on("/scan", HTTP_GET, [&server]() {
-        WiFi.mode(WIFI_AP_STA);
-        int n = WiFi.scanNetworks(false, false);
-        DynamicJsonDocument doc(4096);
-        JsonArray nets = doc.to<JsonArray>();
-        std::vector<String> seen;
-        for (int i = 0; i < n && nets.size() < 25; i++) {
-            String name = WiFi.SSID(i);
-            if (name.length() == 0 || std::find(seen.begin(), seen.end(), name) != seen.end()) {
-                continue;
-            }
-            seen.push_back(name);
-            JsonObject net = nets.createNestedObject();
-            net["ssid"] = name;
-            net["rssi"] = WiFi.RSSI(i);
-            net["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+        uint32_t waitStart = millis();
+        while (WiFi.scanComplete() == WIFI_SCAN_RUNNING && millis() - waitStart < 8000) {
+            delay(50);   // the window-open scan is still going
         }
-        WiFi.scanDelete();
-        logf("Setup AP WiFi scan: %d networks seen", n < 0 ? 0 : n);
+        setupScanCollect(WiFi.scanComplete(), false);
+        int n = WiFi.scanNetworks(false, false);
+        setupScanCollect(n, true);
+        DynamicJsonDocument doc(6144);
+        JsonArray nets = doc.to<JsonArray>();
+        for (const SetupScanNet &net : setupScanCache) {
+            if (nets.size() >= 30) {
+                break;
+            }
+            JsonObject o = nets.createNestedObject();
+            o["ssid"] = net.ssid;
+            o["rssi"] = net.rssi;
+            o["secure"] = net.secure;
+            o["now"] = net.seenInLatest;
+        }
+        logf("Setup AP WiFi scan: %d networks seen now, %u known this window", n < 0 ? 0 : n, (unsigned)setupScanCache.size());
         String body;
         serializeJson(doc, body);
         server.send(200, "application/json", body);
@@ -5656,6 +5713,11 @@ void runSetupApWindow()
 
     while (millis() - start < SETUP_AP_WINDOW_MS) {
         server.handleClient();
+        if (WiFi.scanComplete() >= 0) {
+            int found = WiFi.scanComplete();
+            setupScanCollect(found, false);
+            logf("Setup AP: %d networks seen as the window opened", found);
+        }
 #if SETUP_AP_ENABLE_BLE_ADVERTISING
         if (stationCountChanged) {
             stationCountChanged = false;
