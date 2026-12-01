@@ -310,6 +310,11 @@
 // Any clock earlier than this is treated as "never set" (a fresh power-on starts at 1970), same
 // 2024 floor cellularSyncTime() uses to reject implausible network time. 2024-01-01T00:00:00Z.
 #define CLOCK_PLAUSIBLE_AFTER_EPOCH  1704067200
+// ...and anything from here on as garbage rather than a set clock - 2036-01-01T00:00:00Z, safely
+// short of 32-bit time_t's 2038 wrap. See sanitizeClockAtBoot().
+#define CLOCK_PLAUSIBLE_BEFORE_EPOCH 2082758400
+// A clock reading further than this past the last successful sync is also treated as garbage.
+#define CLOCK_MAX_AHEAD_OF_LAST_SYNC_S (400L * 86400L)
 
 // Fastest-first AT+IPR values to try for the modem's own AT/data UART - see negotiateModemBaud().
 // 600-460800 is the *complete* <speed> range AT+IPR's write command accepts (SIM767XX Series AT
@@ -944,6 +949,7 @@ void set_device_to_sleep()
 // since setupSD() below calls both before their definitions further down this file.
 void ensureDirExists(const String &path);
 void rotateLogIfNeeded();
+time_t readLastSyncTime();
 
 // Needed here since uploadPendingTelemetry()/uploadPendingImages() below call
 // captureIfDueDuringUpload(), which calls capturePhoto() - both defined near runWakeCycle()
@@ -965,6 +971,45 @@ bool wantNightLongExposure();
 void setupCameraNightExposure(sensor_t *s);
 void maybeRunSetupApWindow();
 
+// Set by sanitizeClockAtBoot() - the raw clock was discarded this boot, so whatever clock session
+// came before can't be continued (see updateClockSession()).
+bool clockResetThisBoot = false;
+
+// The RTC clock survives deep sleep and soft resets, but after a firmware flash it has come up as
+// garbage - field logs 2026-11-30/12-01: -2143248204 s (1902) one time, 2035-07-25 another. Only
+// "before 2024" was treated as unsynced, so 2035 passed as a set clock: the log rotated to the
+// 2026-11-30 file and pruning then deleted it as 9 years old, images were filed under 2035/ and
+// telemetry and an image were uploaded stamped 2035. Anything negative, from 2036 on, or more than
+// CLOCK_MAX_AHEAD_OF_LAST_SYNC_S past the last sync is reset to 0, so the normal unsynced-session
+// path (re-dated once a real sync happens) takes over. Can't catch a wrong-but-plausible clock.
+void sanitizeClockAtBoot()
+{
+    time_t now = time(nullptr);
+    if (now >= 0 && now < CLOCK_PLAUSIBLE_AFTER_EPOCH) {
+        return;   // ordinary unsynced raw clock (fresh power-on counts up from 1970)
+    }
+
+    const char *why = nullptr;
+    time_t lastSync = readLastSyncTime();
+    if (now < 0) {
+        why = "before 1970";
+    } else if (now >= CLOCK_PLAUSIBLE_BEFORE_EPOCH) {
+        why = "2036 or later";
+    } else if (lastSync >= CLOCK_PLAUSIBLE_AFTER_EPOCH && lastSync < CLOCK_PLAUSIBLE_BEFORE_EPOCH
+               && (int64_t)now > (int64_t)lastSync + CLOCK_MAX_AHEAD_OF_LAST_SYNC_S) {
+        why = "over 400 days after the last sync";
+    }
+    if (why == nullptr) {
+        return;
+    }
+
+    struct timeval zero = {0, 0};
+    settimeofday(&zero, nullptr);
+    clockResetThisBoot = true;
+    logf("Clock read %ld s (%s, last sync %ld) - discarded as garbage, treating as unsynced",
+         (long)now, why, (long)lastSync);
+}
+
 bool setupSD()
 {
     SPI.begin(BOARD_SCK_PIN, BOARD_MISO_PIN, BOARD_MOSI_PIN);
@@ -984,6 +1029,7 @@ bool setupSD()
     // this point, and logLine()'s file-write half depends on LOG_DIR already existing.
     ensureDirExists(LOG_DIR);
     sdReady = true;
+    sanitizeClockAtBoot();   // before anything below trusts the clock - rotation/pruning first
     rotateLogIfNeeded();
 
     String cardTypeStr = "UNKNOWN";
@@ -1015,6 +1061,10 @@ time_t readLastSyncTime()
 
 void writeLastSyncTime(time_t t)
 {
+    if (t < CLOCK_PLAUSIBLE_AFTER_EPOCH || t >= CLOCK_PLAUSIBLE_BEFORE_EPOCH) {
+        logf("Not recording implausible last sync time %ld", (long)t);
+        return;
+    }
     File file = SD.open(LAST_SYNC_FILE, "w");
     if (file) {
         file.println((long)t);
@@ -1164,6 +1214,14 @@ void updateClockSession()
         sessionId++;
         logf("Clock unsynced and restarted since last seen (%ld s -> %ld s) - starting session %u",
              lastRaw, (long)now, sessionId);
+    } else if (clockResetThisBoot || lastRaw < 0 || esp_reset_reason() == ESP_RST_POWERON) {
+        // A power-on always restarts the clock, and a garbage (negative, or discarded by
+        // sanitizeClockAtBoot()) last reading can't be compared against - without this a session
+        // last seen at -2085502336 s (1903) "counted up" to a fresh power-on's 1970 and the two
+        // were merged under one offset (field log 2026-12-01: a record re-dated to 1960).
+        sessionId++;
+        logf("Clock unsynced after a power-on or clock reset (last seen %ld s) - starting session %u",
+             lastRaw, sessionId);
     }
 
     writeClockSession(sessionId, now);
