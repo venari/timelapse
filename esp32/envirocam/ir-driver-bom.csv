@@ -1,0 +1,13 @@
+Manufacturer Part Number,Manufacturer,Quantity,Description,Reference
+3297,Adafruit Industries,2,DRV8833 dual H-bridge breakout (includes male header),U2
+MCP23008-E/P,Microchip Technology,3,8-bit I2C GPIO expander DIP-18 (1 spare),U1
+4209,Adafruit Industries,2,STEMMA QT / Qwiic JST-SH 4-pin to male header cable 150mm,J1
+RXEF050,Littelfuse,3,PTC resettable fuse 0.5A hold radial 5.05mm lead spacing (1 spare),F1
+UVK1C221MED,Nichicon,3,220uF 16V radial electrolytic 6.3x11mm 2.5mm lead spacing (1 spare),C2
+C320C104K5R5TA,KEMET,5,100nF 50V ceramic radial 2.54mm lead spacing,C1
+MFR-25FBF52-10K,Yageo,10,10k 1/4W 1% metal film resistor,R1
+MFR-25FBF52-82R,Yageo,25,82R 1/4W 1% metal film resistor (one per LED),LED board
+WP7113SF7C,Kingbright,25,5mm 850nm IR LED 50mA 20deg (skip if using Jaycar ZD1945),LED board
+PPTC081LFBN-RC,Sullins Connector Solutions,2,1x8 female header 2.54mm,U2 socket
+PPTC041LFBN-RC,Sullins Connector Solutions,2,1x4 female header 2.54mm,U2 socket
+B2B-XH-A(LF)(SN),JST,3,JST-XH 2-pin header 2.5mm polarised (1 spare),J2 VBAT
