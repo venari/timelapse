@@ -2595,7 +2595,7 @@ bool uploadPendingTelemetry(const String &deviceId, TelemetryCounts &counts, Dev
     uint32_t expectedTelemetry = expectedImagesPerSync(config, nightCheckin) * 2;
     bool backlogExcessive = false;
 
-    uint32_t telemetryBatchLimit = 100 * (nightCheckin ? NIGHT_CHECKIN_UPLOAD_BATCH_MULTIPLIER : 1);
+    uint32_t telemetryBatchLimit = 1000 * (nightCheckin ? NIGHT_CHECKIN_UPLOAD_BATCH_MULTIPLIER : 1);
 
     // std::max, not a straight expectedTelemetry*5, so the widened night batch cap above always
     // gets to bind first: with expectedTelemetry now correctly small overnight (3, not whatever
