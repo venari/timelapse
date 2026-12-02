@@ -25,7 +25,8 @@ def git(*args):
 version = os.environ.get("FIRMWARE_VERSION", "").strip()
 if not version:
     version = git("rev-parse", "--short=7", "HEAD") or "unknown"
-    if git("status", "--porcelain", "--untracked-files=no", "--", "."):
+    # Editor settings (.vscode/) don't change the firmware, so they don't make it dirty.
+    if git("status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude).vscode"):
         version += "-dirty-" + datetime.datetime.utcnow().strftime("%Y%m%d%H%M")
 version = version[:31]  # stays within esp_app_desc_t-style 32-byte fields
 
