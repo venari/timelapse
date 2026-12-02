@@ -3458,7 +3458,7 @@ bool uplinkConnected()
 void negotiateModemBaud()
 {
     for (uint32_t candidate : MODEM_FAST_BAUDRATES) {
-        logf("Trying modem UART at %u baud (currently %u)...", candidate, MODEM_BAUDRATE);
+        logf("Trying modem UART at %u baud (currently %u)...", candidate, (unsigned)SerialAT.baudRate());
         modem.setBaud(candidate);   // AT+IPR=<candidate> - acknowledged at the OLD baud, takes effect immediately after
         delay(50);                  // let the modem's UART peripheral actually switch over
         SerialAT.updateBaudRate(candidate);
@@ -3475,6 +3475,46 @@ void negotiateModemBaud()
     logf("Modem UART staying at default %u baud - no faster rate held up", MODEM_BAUDRATE);
 }
 
+// Looks for a modem that is ALREADY running - one an earlier boot powered on and never got to power
+// off, because the ESP32 reset partway through the cycle (crash, reset button, or power lost to
+// the ESP32 only). The modem has its own VBAT supply, so an ESP32 reset doesn't touch it, and its
+// UART stays at whatever rate negotiateModemBaud() last set (AT+IPR only reverts on the modem's own
+// power-off). Seen 2026-12-01 on esp32 3: a reset mid-GPS left the modem running at 460800, the
+// next boot talked at 115200, got no answer, re-pulsed PWRKEY (a short pulse doesn't turn a
+// running SIM7670G off) and gave up - then WiFi worked and cellular was disabled, so nothing ever
+// touched the modem again and it ran (NET/STATUS LEDs lit) for 18+ hours.
+//
+// Tries MODEM_BAUDRATE then each MODEM_FAST_BAUDRATES rate, sending ESC first at each in case the
+// modem was left sitting in a CCHSEND/CIPSEND data prompt (see modemRecoverAtChannel()). Returns
+// the rate it answered at, with SerialAT left there, or 0 (SerialAT back at MODEM_BAUDRATE). About
+// 1.5 s when nothing answers. Doesn't touch PWRKEY.
+uint32_t modemFindRunning()
+{
+    SerialAT.begin(MODEM_BAUDRATE, SERIAL_8N1, MODEM_RX_PIN, MODEM_TX_PIN);
+
+    uint32_t rates[1 + sizeof(MODEM_FAST_BAUDRATES) / sizeof(MODEM_FAST_BAUDRATES[0])];
+    size_t n = 0;
+    rates[n++] = MODEM_BAUDRATE;
+    for (uint32_t r : MODEM_FAST_BAUDRATES) {
+        rates[n++] = r;
+    }
+
+    for (size_t i = 0; i < n; ++i) {
+        SerialAT.updateBaudRate(rates[i]);
+        SerialAT.write((uint8_t)0x1B);
+        SerialAT.flush();
+        delay(50);
+        while (SerialAT.available()) {
+            SerialAT.read();
+        }
+        if (modem.testAT(500)) {
+            return rates[i];
+        }
+    }
+    SerialAT.updateBaudRate(MODEM_BAUDRATE);
+    return 0;
+}
+
 // Brings the modem chip up over SerialAT and waits for it to answer AT. Idempotent - the
 // PWRKEY pulse only happens on the first call of a wake cycle (tracked by g_modemPoweredOn), so
 // GPS (updateGeoLocationIfDue) and the cellular uplink (cellularConnect) can both call it.
@@ -3486,7 +3526,16 @@ bool modemPowerOn()
         return true;
     }
 
-    SerialAT.begin(MODEM_BAUDRATE, SERIAL_8N1, MODEM_RX_PIN, MODEM_TX_PIN);
+    // Reuse a modem that's already up (see modemFindRunning()) instead of pulsing PWRKEY at it
+    // and waiting out GEO_FIX_TIMEOUT_MS for an answer at the wrong baud rate.
+    uint32_t runningAt = modemFindRunning();
+    if (runningAt != 0) {
+        logf("Modem was already running (left on by an earlier boot) at %u baud - reusing it", runningAt);
+        g_modemPowerOnAttempted = true;
+        negotiateModemBaud();
+        g_modemPoweredOn = true;
+        return true;
+    }
 
     pinMode(BOARD_PWRKEY_PIN, OUTPUT);
     digitalWrite(BOARD_PWRKEY_PIN, LOW);
@@ -3524,48 +3573,149 @@ bool modemPowerOn()
     return true;
 }
 
-// Powers the modem chip fully down. AT+CPOF cleanly powers the whole modem down (documented
-// SIMCom behaviour) when the modem is actually answering AT and acknowledges it - but that ack is
-// just a normal AT response, bound by GsmClient's default 1000ms waitResponse() timeout, and CPOF
-// can plausibly take longer than that to reply if the modem needs to detach from the network
-// first. Discovered 2026-09-09 from a field report of the NET/STATUS LEDs still cycling through a
-// boot-like sequence well after the board should have been asleep - modem.poweroff()'s return
-// value used to be discarded entirely, so a timed-out (but not necessarily failed) CPOF looked
-// identical to a successful one and left the modem drawing full current, with no PWRKEY fallback
-// to actually force it off the way the "never came up at all" branch below already had. Best-effort
-// beyond that - the ESP32 is usually about to deep-sleep anyway, at which point SerialAT goes away
-// regardless. Must run on every path that called modemPowerOn(), or the modem keeps draining the
-// battery through deep sleep - this includes a modemPowerOn() that never got an AT response at all:
-// gating on g_modemPoweredOn there would skip power-off entirely, leaving a modem that failed to
-// boot running at full current for the rest of the sleep window.
+// A stalled upload can leave the modem sitting in a CIPSEND/CCHSEND data prompt: TinyGsm gives up
+// waiting for the '>' prompt, but the modem sends the prompt late anyway and waits for the payload
+// bytes - so every command sent after that (NETCLOSE, CPOF) is swallowed as socket payload instead
+// of being run. Seen in the field 2026-09-21: each "AT+CPOF not acknowledged" came right after an
+// image upload ending in status 0, preceded by gprsDisconnect()'s full 60s NETCLOSE timeout.
+// ESC (0x1B) is SIMCom's documented way to abort a pending send prompt.
+bool modemRecoverAtChannel()
+{
+    if (modem.testAT(500)) {
+        return true;
+    }
+    SerialAT.write((uint8_t)0x1B);
+    SerialAT.flush();
+    delay(200);
+    while (SerialAT.available()) {
+        SerialAT.read();
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (modem.testAT(500)) {
+            logLine("Modem AT channel recovered after aborting a pending send prompt");
+            return true;
+        }
+    }
+    logLine("Modem not answering AT even after aborting any pending send prompt");
+    return false;
+}
+
+// Shuts the GNSS engine down cleanly. Deliberately not modem.disableGPS(): TinyGsm's version drops
+// the GNSS power rail (AT+CGSETV on MODEM_GPS_ENABLE_GPIO) *before* sending AT+CGNSSPWR=0, cutting
+// power out from under a still-running GNSS engine, and ignores every response with a 1s timeout.
+// This does it the other way round - engine off first, rail second - with room for the engine to
+// actually wind down.
+void modemGpsOff()
+{
+    modem.sendAT(GF("+CGNSSPWR=0"));
+    if (modem.waitResponse(5000L) != 1) {
+        logLine("AT+CGNSSPWR=0 not acknowledged - GNSS engine may not have shut down cleanly");
+    }
+    if (MODEM_GPS_ENABLE_GPIO != -1) {
+        modem.sendAT(GF("+CGSETV="), MODEM_GPS_ENABLE_GPIO, GF(",0"));
+        modem.waitResponse(2000L);
+        modem.sendAT(GF("+CGDRT="), MODEM_GPS_ENABLE_GPIO, GF(",0"));
+        modem.waitResponse(2000L);
+    }
+}
+
+// True once the modem has stopped answering AT for a couple of consecutive polls within
+// timeoutMs - i.e. it has actually powered down, rather than just not having acked a command.
+bool modemStoppedAnswering(uint32_t timeoutMs)
+{
+    uint32_t start = millis();
+    int misses = 0;
+    while (millis() - start < timeoutMs) {
+        if (modem.testAT(500)) {
+            misses = 0;
+            delay(500);
+        } else if (++misses >= 2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Hardware power-off: PWRKEY held >= 2.5s (Toff, SIM7672X hardware design guide s3.2.2/Table 13).
+// PWRKEY is a TOGGLE, not an "off" line - the same hold powers an OFF module back on (power-on
+// only needs >= Ton; a longer hold doesn't stop it booting). Only call it when the modem is
+// believed to be running.
+void modemPwrkeyHold()
+{
+    pinMode(BOARD_PWRKEY_PIN, OUTPUT);
+    digitalWrite(BOARD_PWRKEY_PIN, HIGH);   // inverted drive, same as modemPowerOn()'s pulse
+    delay(MODEM_POWEROFF_PULSE_WIDTH_MS);
+    digitalWrite(BOARD_PWRKEY_PIN, LOW);
+    delay(500);
+}
+
+// AT+CPOF, then confirms the modem actually stopped answering - CPOF's OK is treated as a hint
+// only (it can arrive late or not at all on a modem that did power down). Falls back to a PWRKEY
+// hold only if the modem is demonstrably still answering, then re-checks.
+void modemCpofVerified()
+{
+    modem.sendAT(GF("+CPOF"));
+    bool acked = modem.waitResponse(10000L) == 1;
+    if (modemStoppedAnswering(10000)) {
+        if (!acked) {
+            logLine("AT+CPOF not acknowledged, but modem has stopped answering AT - treating it as powered down");
+        }
+        return;
+    }
+    logLine("Modem still answering AT after AT+CPOF - forcing it off via PWRKEY hold");
+    modemPwrkeyHold();
+    if (!modemStoppedAnswering(5000)) {
+        logLine("WARNING: modem still answering AT after PWRKEY hold - it will stay powered through sleep");
+    }
+}
+
+// Powers the modem chip fully down - AT+CPOF when the AT channel works, PWRKEY hold otherwise (see
+// the comments inside for when each is safe). Must run on every path that called modemPowerOn(),
+// including one that never got an AT response at all, or the modem keeps draining the battery
+// through deep sleep.
 void modemPowerOff()
 {
     if (!g_modemPowerOnAttempted) {
         return;
     }
 
-    bool cleanShutdown = g_modemPoweredOn && modem.poweroff();
-    if (cleanShutdown) {
-        delay(2000);
+    // Reachable at the rate we were using, or - if not - at another rate (the modem may have
+    // rebooted back to MODEM_BAUDRATE after the baud switch, or never left a faster one).
+    bool reachable = (g_modemPoweredOn && modemRecoverAtChannel()) || modemFindRunning() != 0;
+    if (reachable) {
+        modemCpofVerified();
     } else {
-        // Either AT+CPOF was never sent (modem never answered plain AT this cycle) or it was sent
-        // but not acknowledged in time - either way, don't just trust an unverified soft command
-        // and leave the modem powered. Per the SIM7672X hardware design guide (s3.2.2/Table 13),
-        // the only power-off path that doesn't depend on the AT channel at all is a hardware
-        // PWRKEY hold of >= 2.5s (Toff) - a much longer pulse than the ~100ms one modemPowerOn()
-        // uses to power on, and safe to issue even if the modem is already off (the mismatched
-        // pulse width is exactly what keeps a power-on pulse from a power-off hold).
-        logf("%s - forcing modem off via PWRKEY hold",
-             g_modemPoweredOn ? "AT+CPOF not acknowledged" : "Modem never came up");
-        pinMode(BOARD_PWRKEY_PIN, OUTPUT);
-        digitalWrite(BOARD_PWRKEY_PIN, HIGH);   // inverted drive, same as modemPowerOn()'s pulse
-        delay(MODEM_POWEROFF_PULSE_WIDTH_MS);
-        digitalWrite(BOARD_PWRKEY_PIN, LOW);
-        delay(500);
+        // AT channel is dead at every rate: either the modem never answered AT this cycle, or it
+        // did and then wedged. We pulsed it on this cycle and haven't been able to send CPOF, so
+        // it's most likely still running - hold PWRKEY, the only power-off path that doesn't
+        // depend on the AT channel. Can't verify the result: a dead AT channel reads the same
+        // whether the modem is off or hung.
+        logf("%s - forcing modem off via PWRKEY hold (unverifiable)",
+             g_modemPoweredOn ? "Modem stopped answering AT" : "Modem never came up");
+        modemPwrkeyHold();
     }
 
     g_modemPoweredOn = false;
     g_modemPowerOnAttempted = false;
+}
+
+// After any reset other than a deep-sleep wake, turns off a modem an earlier boot left running
+// (see modemFindRunning()) - regardless of whether this boot will use cellular or GPS, since with
+// WiFi working or cellular disabled nothing else would ever power it down. Only acts if the modem
+// actually answers AT: silence means off (the usual case after a real power-on) or hung, and a
+// PWRKEY hold on an off modem would switch it ON (see modemPwrkeyHold()), so silence is left alone.
+void powerOffModemLeftRunning()
+{
+    if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {
+        return;
+    }
+    uint32_t runningAt = modemFindRunning();
+    if (runningAt == 0) {
+        return;
+    }
+    logf("Modem left running by an earlier boot (answering at %u baud) - powering it off", runningAt);
+    modemCpofVerified();
+    SerialAT.updateBaudRate(MODEM_BAUDRATE);
 }
 
 // Brings up an LTE data connection on the modem, for use when WiFi association has failed. Locks
@@ -4089,7 +4239,7 @@ void updateGeoLocationIfDue(DeviceConfig &config)
 
     // Leave the modem powered on - the cellular uplink (if WiFi failed) still needs it, and
     // runWakeCycle() powers it down centrally at the end of the cycle via modemPowerOff().
-    modem.disableGPS(MODEM_GPS_ENABLE_GPIO, 0);
+    modemGpsOff();
 }
 
 // Last-resort clock recovery for when WiFi and cellular have both failed and the clock has never
@@ -4156,7 +4306,7 @@ bool gpsSyncTime(DeviceConfig &config)
             delay(2000);
         }
         if (gpsEnabled) {
-            modem.disableGPS(MODEM_GPS_ENABLE_GPIO, 0);
+            modemGpsOff();
         } else {
             logLine("Failed to enable GPS for clock sync");
         }
@@ -4879,6 +5029,10 @@ void runWakeCycle()
     // usually means there's a core dump sitting in flash worth pulling off now.
     checkAndLogCoreDump();
 
+    // Before the setup AP window (which can run 180 s) - an orphaned modem has been draining the
+    // battery since whatever reset left it on. See powerOffModemLeftRunning().
+    powerOffModemLeftRunning();
+
     // Both before any sync attempt below - see CLOCK_SESSION_FILE / onClockSyncedThisWake().
     updateClockSession();
     noteWakeClockAnchor();
@@ -5105,7 +5259,9 @@ void runWakeCycle()
     closeApiConnection(g_apiConn);
     g_coreDumpUploadedThisWake = false;   // support mode re-runs this without a reboot
 
-    if (g_uplink == UPLINK_CELL) {
+    // Unwedge the AT channel first (see modemRecoverAtChannel()) - otherwise a stalled upload's
+    // pending send prompt swallows NETCLOSE and gprsDisconnect() burns its full 60s timeout.
+    if (g_uplink == UPLINK_CELL && modemRecoverAtChannel()) {
         modem.gprsDisconnect();
     }
     modemPowerOff();
