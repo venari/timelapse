@@ -33,6 +33,16 @@ export interface Device {
   wifiSsid?: string;
   wifiPassword?: string;
   networkConfigRevision?: number;
+  // Over-the-air firmware updates (single-device endpoint only) - see Device.TargetFirmwareId in
+  // timelapse.core. firmwareVersion/firmwareBoard are what the board last said it runs.
+  targetFirmwareId?: number | null;
+  targetFirmwareVersion?: string;
+  allowFirmwareOverCellular?: boolean;
+  firmwareVersion?: string | null;
+  firmwareBoard?: string | null;
+  firmwareReportedAt?: string | null;
+  firmwareUpdateStatus?: string | null;
+  firmwareUpdateStatusAt?: string | null;
   latestTelemetry?: Telemetry;
   latestImage?: Image;
   deviceLocations?: DeviceLocation[];
@@ -133,7 +143,29 @@ export interface DeviceUpdateRequest {
   wifiSsid?: string;
   wifiPassword?: string;
   networkConfigRevision?: number;
+  allowFirmwareOverCellular?: boolean;
+  // null/undefined = unchanged, 0 = no update, otherwise a Firmware id.
+  targetFirmwareId?: number | null;
   location?: DeviceLocationUpdateRequest | null;
+}
+
+export interface DeviceRef {
+  id: number;
+  name: string;
+}
+
+// GET /api/Firmware - an uploaded OTA image, with the devices targeting/running it.
+export interface Firmware {
+  id: number;
+  version: string;
+  board: string;
+  sizeBytes: number;
+  sha256: string;
+  notes: string;
+  uploadedAt: string;
+  uploadedBy: string;
+  targetedBy: DeviceRef[];
+  runningOn: DeviceRef[];
 }
 
 export interface EventType {

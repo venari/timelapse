@@ -12,6 +12,7 @@ import { EventsIndex } from '@/pages/EventsIndex';
 import { EventCreate } from '@/pages/EventCreate';
 import { EventDetail } from '@/pages/EventDetail';
 import { EventEdit } from '@/pages/EventEdit';
+import { Firmware } from '@/pages/Firmware';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -41,6 +42,7 @@ function App() {
             <Route path="/event/new/:imageId" element={<EventCreate />} />
             <Route path="/event/:eventId" element={<EventDetail />} />
             <Route path="/event/:eventId/edit" element={<EventEdit />} />
+            <Route path="/firmware" element={<Firmware />} />
           </Route>
         </Routes>
       </Router>

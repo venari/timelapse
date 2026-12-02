@@ -33,6 +33,9 @@ export function Layout() {
               <Link to="/event" className="text-sm hover:underline">
                 Events
               </Link>
+              <Link to="/firmware" className="text-sm hover:underline">
+                Firmware
+              </Link>
             </div>
             {user && (
               <div className="ml-auto flex items-center gap-3">

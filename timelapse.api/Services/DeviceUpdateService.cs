@@ -13,6 +13,13 @@ public class DeviceUpdateResult
 // so the two can't drift out of sync with each other.
 public class DeviceUpdateService
 {
+    private readonly FirmwareService _firmwareService;
+
+    public DeviceUpdateService(FirmwareService firmwareService)
+    {
+        _firmwareService = firmwareService;
+    }
+
     public DeviceUpdateResult ApplyUpdate(Device device, DeviceUpdateRequest request)
     {
         var result = new DeviceUpdateResult();
@@ -58,6 +65,18 @@ public class DeviceUpdateService
             if (wifiPassword.Length > 0 && (wifiPassword.Length < 8 || wifiPassword.Length > 64))
             {
                 result.Errors["WifiPassword"] = "WiFi password must be empty (open network) or 8-64 characters";
+            }
+        }
+
+        // OTA target: null = unchanged, 0 = no update, otherwise a Firmware id. Checked (and
+        // applied) alongside the validation above - nothing is saved if anything fails.
+        if (request.TargetFirmwareId.HasValue)
+        {
+            var targetId = request.TargetFirmwareId.Value > 0 ? request.TargetFirmwareId : null;
+            var firmwareError = _firmwareService.SetTarget(device, targetId);
+            if (firmwareError != null)
+            {
+                result.Errors["TargetFirmwareId"] = firmwareError;
             }
         }
 

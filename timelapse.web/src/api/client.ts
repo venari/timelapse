@@ -10,6 +10,7 @@ import type {
   EventType,
   CreateEventRequest,
   UpdateEventRequest,
+  Firmware,
 } from '@/types';
 
 // In production the app is served from the same ASP.NET host as the API (see
@@ -218,6 +219,28 @@ export const api = {
       }
       throw error;
     }
+  },
+
+  // Firmware (over-the-air updates - see FirmwareController)
+  async getFirmware(): Promise<Firmware[]> {
+    const response = await apiClient.get<Firmware[]>('/api/Firmware');
+    return response.data;
+  },
+
+  async uploadFirmware(file: File, notes: string): Promise<Firmware> {
+    const form = new FormData();
+    form.append('File', file);
+    form.append('Notes', notes);
+    // Explicit multipart header: the client's JSON default would otherwise make axios
+    // serialise the FormData as JSON. The browser fills in the boundary.
+    const response = await apiClient.post<Firmware>('/api/Firmware', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
+  },
+
+  async deleteFirmware(firmwareId: number): Promise<void> {
+    await apiClient.delete(`/api/Firmware/${firmwareId}`);
   },
 
   async getCoreDumps(deviceId: number): Promise<string[]> {

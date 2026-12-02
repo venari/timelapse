@@ -37,9 +37,24 @@ namespace timelapse.api{
         private readonly ILogger _logger;
         private readonly FirmwareService _firmwareService;
 
+        // Newest first, each with the (non-retired) devices targeting it and running it - what the
+        // React Firmware page shows.
         [HttpGet]
-        public ActionResult<IEnumerable<Firmware>> List(){
-            return _appDbContext.Firmware.OrderByDescending(f => f.UploadedAt).ToList();
+        public ActionResult<IEnumerable<object>> List(){
+            var devices = _appDbContext.Devices
+                .Where(d => !d.Retired && (d.TargetFirmwareId != null || d.FirmwareVersion != null))
+                .Select(d => new { d.Id, d.Name, d.TargetFirmwareId, d.FirmwareVersion, d.FirmwareBoard })
+                .ToList();
+            return _appDbContext.Firmware
+                .OrderByDescending(f => f.UploadedAt)
+                .ToList()
+                .Select(f => (object)new {
+                    f.Id, f.Version, f.Board, f.SizeBytes, f.Sha256, f.Notes, f.UploadedAt, f.UploadedBy,
+                    TargetedBy = devices.Where(d => d.TargetFirmwareId == f.Id).Select(d => new { d.Id, d.Name }),
+                    RunningOn = devices.Where(d => d.FirmwareVersion == f.Version && d.FirmwareBoard == f.Board)
+                        .Select(d => new { d.Id, d.Name }),
+                })
+                .ToList();
         }
 
         [HttpPost]

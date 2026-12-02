@@ -132,6 +132,16 @@ namespace timelapse.api{
                 device.WifiSsid,
                 device.WifiPassword,
                 device.NetworkConfigRevision,
+                // Over-the-air updates - see Device.TargetFirmwareId. The Firmware* report fields
+                // are JsonIgnore'd on the entity (kept out of the board's config), so listed here.
+                device.TargetFirmwareId,
+                device.TargetFirmwareVersion,
+                device.AllowFirmwareOverCellular,
+                device.FirmwareVersion,
+                device.FirmwareBoard,
+                device.FirmwareReportedAt,
+                device.FirmwareUpdateStatus,
+                device.FirmwareUpdateStatusAt,
                 LatestTelemetry = latestTelemetry,
                 LatestImage = latestImage,
                 DeviceLocations = deviceLocations

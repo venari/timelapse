@@ -20,10 +20,9 @@ namespace timelapse.api.Pages
         private AppDbContext _appDbContext;
         private StorageHelper _storageHelper;
         private DeviceUpdateService _deviceUpdateService;
-        private FirmwareService _firmwareService;
 
-        // Over-the-air update target - see Device.TargetFirmwareId. Bound separately from Device so
-        // it goes through FirmwareService.SetTarget (board check, copying the size/hash).
+        // Over-the-air update target - see Device.TargetFirmwareId. Bound separately from Device
+        // (whose TargetFirmware* fields are copies FirmwareService.SetTarget maintains).
         [BindProperty]
         public int? TargetFirmwareId {get; set;}
 
@@ -58,9 +57,8 @@ namespace timelapse.api.Pages
         [BindProperty]
         public int? HeightMM {get; set;}
 
-        public DeviceEditModel(ILogger<DeviceEditModel> logger, AppDbContext appDbContext, IConfiguration configuration, DeviceUpdateService deviceUpdateService, FirmwareService firmwareService)
+        public DeviceEditModel(ILogger<DeviceEditModel> logger, AppDbContext appDbContext, IConfiguration configuration, DeviceUpdateService deviceUpdateService)
         {
-            _firmwareService = firmwareService;
             _logger = logger;
             _appDbContext = appDbContext;
             _deviceUpdateService = deviceUpdateService;
@@ -141,6 +139,7 @@ namespace timelapse.api.Pages
                 WifiPassword = Device.WifiPassword ?? "",
                 NetworkConfigRevision = Device.NetworkConfigRevision,
                 AllowFirmwareOverCellular = Device.AllowFirmwareOverCellular,
+                TargetFirmwareId = TargetFirmwareId ?? 0,
                 Location = new DeviceLocationUpdateRequest{
                     LocationMoved = LocationMoved,
                     Description = LocationDescription,
@@ -153,12 +152,6 @@ namespace timelapse.api.Pages
             };
 
             var result = _deviceUpdateService.ApplyUpdate(device, request);
-
-            var firmwareError = _firmwareService.SetTarget(device, TargetFirmwareId);
-            if(firmwareError != null){
-                result.Success = false;
-                result.Errors["TargetFirmwareId"] = firmwareError;
-            }
 
             if(!result.Success){
                 LoadFirmwareChoices(device);

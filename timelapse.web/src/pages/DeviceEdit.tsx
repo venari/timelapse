@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DeviceLocationMap } from '@/components/DeviceLocationMap';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { DeviceUpdateRequest } from '@/types';
@@ -84,6 +85,9 @@ const deviceEditSchema = z.object({
     .string()
     .refine((p) => p.length === 0 || (p.length >= 8 && p.length <= 64), 'Empty (open network) or 8-64 characters'),
   networkConfigRevision: z.number().int(),
+  // 0 = no update (stay on the running firmware), otherwise a Firmware id.
+  targetFirmwareId: z.number().int(),
+  allowFirmwareOverCellular: z.boolean(),
   location: locationSchema,
 });
 
@@ -119,6 +123,8 @@ const emptyDefaults: DeviceEditForm = {
   wifiSsid: '',
   wifiPassword: '',
   networkConfigRevision: 0,
+  targetFirmwareId: 0,
+  allowFirmwareOverCellular: true,
   location: {
     locationMoved: false,
     description: '',
@@ -145,6 +151,11 @@ export function DeviceEdit() {
     queryKey: ['device', deviceId],
     queryFn: () => api.getDevice(Number(deviceId)),
     enabled: !!deviceId,
+  });
+
+  const { data: firmware } = useQuery({
+    queryKey: ['firmware'],
+    queryFn: api.getFirmware,
   });
 
   const { data: basemap } = useQuery({
@@ -210,6 +221,8 @@ export function DeviceEdit() {
       wifiSsid: device.wifiSsid ?? emptyDefaults.wifiSsid,
       wifiPassword: device.wifiPassword ?? emptyDefaults.wifiPassword,
       networkConfigRevision: device.networkConfigRevision ?? emptyDefaults.networkConfigRevision,
+      targetFirmwareId: device.targetFirmwareId ?? 0,
+      allowFirmwareOverCellular: device.allowFirmwareOverCellular ?? emptyDefaults.allowFirmwareOverCellular,
       location: {
         locationMoved: false,
         description: currentLocation?.description ?? '',
@@ -242,6 +255,13 @@ export function DeviceEdit() {
   const wifiPassword = watch('wifiPassword');
   const wifiCredsChanged =
     !!device && (wifiSsid !== (device.wifiSsid ?? '') || wifiPassword !== (device.wifiPassword ?? ''));
+
+  // Images for this device's board (all of them until it has reported one), plus whatever it's
+  // currently targeted at even if that's for another board, so the select can show it.
+  const firmwareChoices = (firmware ?? []).filter(
+    (f) => !device?.firmwareBoard || f.board === device.firmwareBoard || f.id === device?.targetFirmwareId
+  );
+  const formatUtc = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
 
   const wideAngle = watch('wideAngle');
   const latitude = watch('location.latitude') ?? null;
@@ -502,6 +522,77 @@ export function DeviceEdit() {
                 setup page.
               </p>
             )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Firmware</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1 text-sm">
+              <div>
+                <span className="text-muted-foreground">Running: </span>
+                {device?.firmwareVersion ? (
+                  <>
+                    <code>{device.firmwareVersion}</code>
+                    <span className="text-muted-foreground">
+                      {' '}on {device.firmwareBoard}, reported {formatUtc(device.firmwareReportedAt)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">not reported yet (firmware from before OTA support)</span>
+                )}
+              </div>
+              {device?.firmwareUpdateStatus && (
+                <div>
+                  <span className="text-muted-foreground">Last update report: </span>
+                  {device.firmwareUpdateStatus}
+                  <span className="text-muted-foreground"> ({formatUtc(device.firmwareUpdateStatusAt)})</span>
+                </div>
+              )}
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="targetFirmwareId">Update To</Label>
+              <Controller
+                name="targetFirmwareId"
+                control={control}
+                render={({ field: { value, onChange } }) => (
+                  <Select value={String(value)} onValueChange={(v) => onChange(Number(v))}>
+                    <SelectTrigger id="targetFirmwareId">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">No update - stay on the running firmware</SelectItem>
+                      {firmwareChoices.map((f) => (
+                        <SelectItem key={f.id} value={String(f.id)}>
+                          {f.version} ({f.board}, {new Date(f.uploadedAt).toLocaleDateString()}
+                          {f.notes ? ` - ${f.notes}` : ''})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+              <p className="text-sm text-muted-foreground">
+                The board downloads it next time it syncs, switches to it, and keeps it only if it
+                reaches the server on its first wake. Otherwise it goes back to the previous
+                firmware by itself. Upload images on the <Link to="/firmware" className="underline">Firmware</Link> page.
+              </p>
+              {errors.targetFirmwareId && (
+                <p className="text-sm text-destructive">{errors.targetFirmwareId.message}</p>
+              )}
+            </div>
+            <div className="flex items-center justify-between">
+              <Label htmlFor="allowFirmwareOverCellular">Allow Firmware Download Over Cellular (about 1.2 MB)</Label>
+              <Controller
+                name="allowFirmwareOverCellular"
+                control={control}
+                render={({ field: { value, onChange } }) => (
+                  <Switch id="allowFirmwareOverCellular" checked={value} onCheckedChange={onChange} />
+                )}
+              />
+            </div>
           </CardContent>
         </Card>
 
