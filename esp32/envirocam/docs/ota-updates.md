@@ -42,3 +42,26 @@ The board's log has the details. Search for `Firmware`.
 - A failed download is retried after 30 minutes, doubling up to 6 hours. A power cycle resets that.
 - The board only downloads the image its device is targeted at. The download needs the board's device secret, the same one the network config sync uses.
 - The restart into a new image starts the board like a power-on: the setup AP window opens for 180 s before the trial sync.
+
+## Testing rollback
+
+Build an image that crashes on its trial boot, with its own version name:
+
+```
+FIRMWARE_VERSION=<hash>-crashtest PLATFORMIO_BUILD_FLAGS=-DOTA_TEST_CRASH pio run -e T-SIM7670G-S3-Standard
+```
+
+Copy `.pio/build/T-SIM7670G-S3-Standard/firmware.bin` somewhere safe, because the next normal build overwrites it.
+Upload it with `scripts/upload_firmware.py --image <file>`, then target a board at it.
+
+What should happen:
+
+1. The board downloads the image, restarts, and logs "Trial boot of firmware …-crashtest" and "OTA_TEST_CRASH build - crashing on purpose".
+2. It panics, and the bootloader goes back to the previous firmware.
+3. The previous firmware logs "Firmware update: Rolled back from …-crashtest … - it crashed or reset before reaching the server (will try it once more)".
+   It reports this to the device's update status, and uploads the core dump.
+4. On a later sync it tries once more, crashes again, rolls back again, and reports "(failed 2 times - not trying it again)".
+   After that it logs "Not updating to …" on each sync until the target is changed.
+
+The crash only happens on a trial boot, so a copy of this build flashed over USB runs normally.
+If rollback didn't work, the board would crash on every boot. Recover it by flashing over USB.

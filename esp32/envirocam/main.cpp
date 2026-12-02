@@ -5491,6 +5491,18 @@ void runWakeCycle()
     // Logs the running firmware, and notices a trial boot or a rolled-back update.
     otaCheckBootState();
 
+#ifdef OTA_TEST_CRASH
+    // Rollback test build only (see docs/ota-updates.md, "Testing rollback"): crashes on its trial
+    // boot, before it can reach the server, so the bootloader has to go back to the previous
+    // firmware. Gated on g_otaTrial so a USB-flashed copy of this build doesn't crash-loop.
+    if (g_otaTrial) {
+        logLine("OTA_TEST_CRASH build - crashing on purpose to test rollback");
+        delay(200);
+        volatile int *nowhere = nullptr;
+        *nowhere = 42;
+    }
+#endif
+
     // Both before any sync attempt below - see CLOCK_SESSION_FILE / onClockSyncedThisWake().
     updateClockSession();
     noteWakeClockAnchor();

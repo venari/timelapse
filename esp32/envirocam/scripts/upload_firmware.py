@@ -33,12 +33,13 @@ def main():
     parser.add_argument("--notes", default="", help="Shown next to the version on the website")
     parser.add_argument("--no-build", action="store_true", help="Upload the existing .pio build without rebuilding")
     parser.add_argument("--allow-dirty", action="store_true", help="Upload a build with uncommitted changes")
+    parser.add_argument("--image", help="Upload this .bin instead of the .pio build (implies --no-build)")
     args = parser.parse_args()
 
-    if not args.no_build:
+    if not args.no_build and not args.image:
         subprocess.run(["pio", "run", "-e", args.env], cwd=PROJECT_DIR, check=True)
 
-    image_path = os.path.join(PROJECT_DIR, ".pio", "build", args.env, "firmware.bin")
+    image_path = args.image or os.path.join(PROJECT_DIR, ".pio", "build", args.env, "firmware.bin")
     with open(image_path, "rb") as f:
         image = f.read()
     marker = b"ENVIROCAM_FW|"
