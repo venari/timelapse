@@ -42,7 +42,8 @@ function App() {
             <Route path="/event/new/:imageId" element={<EventCreate />} />
             <Route path="/event/:eventId" element={<EventDetail />} />
             <Route path="/event/:eventId/edit" element={<EventEdit />} />
-            <Route path="/firmware" element={<Firmware />} />
+            {/* Not "/firmware" - the Razor Firmware page owns that path on the server (see Program.cs). */}
+            <Route path="/firmware-updates" element={<Firmware />} />
           </Route>
         </Routes>
       </Router>

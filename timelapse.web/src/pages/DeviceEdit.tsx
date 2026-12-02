@@ -153,7 +153,7 @@ export function DeviceEdit() {
     enabled: !!deviceId,
   });
 
-  const { data: firmware } = useQuery({
+  const { data: firmware, isLoading: firmwareLoading, isError: firmwareError } = useQuery({
     queryKey: ['firmware'],
     queryFn: api.getFirmware,
   });
@@ -261,6 +261,10 @@ export function DeviceEdit() {
   const firmwareChoices = (firmware ?? []).filter(
     (f) => !device?.firmwareBoard || f.board === device.firmwareBoard || f.id === device?.targetFirmwareId
   );
+  // The device's current target, if the list doesn't have it (e.g. the list failed to load) -
+  // the select still needs an item for it, or it shows nothing.
+  const targetMissingFromList =
+    !!device?.targetFirmwareId && !firmwareChoices.some((f) => f.id === device.targetFirmwareId);
   const formatUtc = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
 
   const wideAngle = watch('wideAngle');
@@ -557,13 +561,24 @@ export function DeviceEdit() {
               <Controller
                 name="targetFirmwareId"
                 control={control}
-                render={({ field: { value, onChange } }) => (
+                render={({ field: { value, onChange } }) =>
+                  // Only mounted once the list has loaded: a Radix Select given its value before
+                  // the matching item exists shows a blank trigger, and doesn't fill it in when the
+                  // items arrive later - which is what a page refresh did (device loads first).
+                  firmwareLoading ? (
+                    <Input id="targetFirmwareId" value="Loading firmware list..." disabled />
+                  ) : (
                   <Select value={String(value)} onValueChange={(v) => onChange(Number(v))}>
                     <SelectTrigger id="targetFirmwareId">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="0">No update - stay on the running firmware</SelectItem>
+                      {targetMissingFromList && device?.targetFirmwareId && (
+                        <SelectItem value={String(device.targetFirmwareId)}>
+                          {device.targetFirmwareVersion || `Firmware ${device.targetFirmwareId}`}
+                        </SelectItem>
+                      )}
                       {firmwareChoices.map((f) => (
                         <SelectItem key={f.id} value={String(f.id)}>
                           {f.version} ({f.board}, {new Date(f.uploadedAt).toLocaleDateString()}
@@ -572,12 +587,16 @@ export function DeviceEdit() {
                       ))}
                     </SelectContent>
                   </Select>
-                )}
+                  )
+                }
               />
+              {firmwareError && (
+                <p className="text-sm text-destructive">Couldn't load the firmware list.</p>
+              )}
               <p className="text-sm text-muted-foreground">
                 The board downloads it next time it syncs, switches to it, and keeps it only if it
                 reaches the server on its first wake. Otherwise it goes back to the previous
-                firmware by itself. Upload images on the <Link to="/firmware" className="underline">Firmware</Link> page.
+                firmware by itself. Upload images on the <Link to="/firmware-updates" className="underline">Firmware</Link> page.
               </p>
               {errors.targetFirmwareId && (
                 <p className="text-sm text-destructive">{errors.targetFirmwareId.message}</p>

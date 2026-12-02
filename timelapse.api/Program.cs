@@ -129,6 +129,9 @@ app.MapFallbackToFile("/locate", "dist/index.html");
 // "/events/{number}" already resolve to that old page; "event" never collides with it.
 app.MapFallbackToFile("/event", "dist/index.html");
 app.MapFallbackToFile("/event/{*path}", "dist/index.html");
+// "firmware-updates", not "firmware", for the same reason: the Razor Firmware page owns
+// "/firmware" (case-insensitively).
+app.MapFallbackToFile("/firmware-updates", "dist/index.html");
 
 app.MapSwagger();
 app.UseSwaggerUI();
