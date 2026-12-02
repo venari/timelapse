@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using timelapse.api.Helpers;
 using timelapse.api.Services;
 using timelapse.core.models;
 using timelapse.infrastructure;
@@ -190,7 +191,9 @@ namespace timelapse.api{
         // serial number, not a login.
         [AllowAnonymous]
         [HttpGet("Config")]
-        public ActionResult<object> GetConfig([FromQuery] string serialNumber){
+        public ActionResult<object> GetConfig([FromQuery] string serialNumber,
+                [FromHeader(Name = FirmwareReportHelper.VersionHeader)] string? firmwareVersion,
+                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard){
             Device? device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == serialNumber);
             if(device == null){
                 if(!string.IsNullOrEmpty(serialNumber) && !_appDbContext.UnregisteredDevices.Any(d => d.SerialNumber == serialNumber)){
@@ -199,13 +202,16 @@ namespace timelapse.api{
                 }
                 return new NotFoundResult();
             }
+            if(FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard)){
+                _appDbContext.SaveChanges();
+            }
             return new { device };
         }
 
         // The board's half of the two-way network config sync - see Device.WifiEnabled. Both need
         // the board's secret in the X-Device-Secret header: the first secret presented for a
         // serial number is remembered (its hash), and from then on only that board gets through.
-        const string DeviceSecretHeader = "X-Device-Secret";
+        const string DeviceSecretHeader = DeviceSecretHelper.Header;
 
         [AllowAnonymous]
         [HttpGet("NetworkConfig")]
@@ -262,26 +268,8 @@ namespace timelapse.api{
             device.NetworkConfigRevision
         };
 
-        // Null when the secret checks out (registering it if this device has none yet).
-        private ActionResult? CheckDeviceSecret(Device device, string? deviceSecret){
-            if(string.IsNullOrEmpty(deviceSecret) || deviceSecret.Length < 32){
-                return new UnauthorizedResult();
-            }
-            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(deviceSecret)));
-            if(string.IsNullOrEmpty(device.DeviceSecretHash)){
-                device.DeviceSecretHash = hash;
-                _logger.LogInformation($"Device {device.Id} registered its device secret");
-                return null;
-            }
-            bool match = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-                System.Text.Encoding.ASCII.GetBytes(hash), System.Text.Encoding.ASCII.GetBytes(device.DeviceSecretHash));
-            if(!match){
-                _logger.LogWarning($"Device {device.Id}: wrong device secret on NetworkConfig");
-                return new StatusCodeResult(403);
-            }
-            return null;
-        }
+        private ActionResult? CheckDeviceSecret(Device device, string? deviceSecret) =>
+            DeviceSecretHelper.Check(device, deviceSecret, _logger, "NetworkConfig");
 
         [HttpGet("UnregisteredDevices")]
         public ActionResult<IEnumerable<UnregisteredDevice>> GetUnregisteredDecices(){

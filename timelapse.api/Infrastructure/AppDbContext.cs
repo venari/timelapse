@@ -36,6 +36,7 @@ namespace timelapse.infrastructure
         public DbSet<Event> Events { get; set; }
         public DbSet<EventType> EventTypes { get; set; }
         public DbSet<RecordedLocation> RecordedLocations { get; set; }
+        public DbSet<Firmware> Firmware { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -53,6 +54,20 @@ namespace timelapse.infrastructure
             modelBuilder.Entity<Event>().ToTable("events");
             modelBuilder.Entity<EventType>().ToTable("event_types");
             modelBuilder.Entity<RecordedLocation>().ToTable("recorded_locations");
+            modelBuilder.Entity<Firmware>().ToTable("firmware");
+
+            // One image per board + version - the board decides whether to update by comparing
+            // version strings, so two different images under one name would never both install.
+            modelBuilder.Entity<Firmware>()
+                .HasIndex(e => new { e.Board, e.Version })
+                .IsUnique();
+
+            // Deleting a firmware image just clears any device targeting it.
+            modelBuilder.Entity<Device>()
+                .HasOne(d => d.TargetFirmware)
+                .WithMany()
+                .HasForeignKey(d => d.TargetFirmwareId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             modelBuilder.Entity<Event>()
                 .HasMany(e => e.EventTypes)

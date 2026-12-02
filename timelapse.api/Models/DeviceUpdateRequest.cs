@@ -42,6 +42,10 @@ namespace timelapse.api{
         // since, saving different network values is refused rather than silently undoing it.
         public int? NetworkConfigRevision {get; set;}
 
+        // See Device.AllowFirmwareOverCellular. Null leaves it unchanged. (The update target itself
+        // is set through FirmwareService.SetTarget, which checks the image's board.)
+        public bool? AllowFirmwareOverCellular {get; set;}
+
         public DeviceLocationUpdateRequest? Location {get; set;}
     }
 

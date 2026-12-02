@@ -1,0 +1,64 @@
+using Microsoft.AspNetCore.Mvc;
+using timelapse.core.models;
+
+namespace timelapse.api.Helpers
+{
+    // The board's X-Device-Secret check, shared by the NetworkConfig and Firmware endpoints. The
+    // first secret presented for a serial number is remembered (its SHA-256 in
+    // Device.DeviceSecretHash) and only that board gets through from then on. Callers must save
+    // changes afterwards, in case the secret was just registered.
+    public static class DeviceSecretHelper
+    {
+        public const string Header = "X-Device-Secret";
+
+        // Null when the secret checks out (registering it if this device has none yet).
+        public static ActionResult? Check(Device device, string? deviceSecret, ILogger logger, string context)
+        {
+            if(string.IsNullOrEmpty(deviceSecret) || deviceSecret.Length < 32){
+                return new UnauthorizedResult();
+            }
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(deviceSecret)));
+            if(string.IsNullOrEmpty(device.DeviceSecretHash)){
+                device.DeviceSecretHash = hash;
+                logger.LogInformation($"Device {device.Id} registered its device secret ({context})");
+                return null;
+            }
+            bool match = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                System.Text.Encoding.ASCII.GetBytes(hash), System.Text.Encoding.ASCII.GetBytes(device.DeviceSecretHash));
+            if(!match){
+                logger.LogWarning($"Device {device.Id}: wrong device secret on {context}");
+                return new StatusCodeResult(403);
+            }
+            return null;
+        }
+    }
+
+    // Records what firmware a board says it runs - from the X-Firmware-Version/X-Firmware-Board
+    // headers the board sends on every API request. Returns true if anything changed (callers
+    // save). FirmwareReportedAt is only bumped when the version changes or an hour has passed, so a
+    // board checking in every minute doesn't turn every config read into a database write.
+    public static class FirmwareReportHelper
+    {
+        public const string VersionHeader = "X-Firmware-Version";
+        public const string BoardHeader = "X-Firmware-Board";
+
+        public static bool Record(Device device, string? version, string? board)
+        {
+            if(string.IsNullOrWhiteSpace(version)){
+                return false;   // older firmware - says nothing
+            }
+            version = version.Trim();
+            board = board?.Trim();
+            bool changed = version != device.FirmwareVersion || board != device.FirmwareBoard;
+            if(!changed && device.FirmwareReportedAt.HasValue
+                && DateTime.UtcNow - device.FirmwareReportedAt.Value < TimeSpan.FromHours(1)){
+                return false;
+            }
+            device.FirmwareVersion = version;
+            device.FirmwareBoard = board;
+            device.FirmwareReportedAt = DateTime.UtcNow;
+            return true;
+        }
+    }
+}

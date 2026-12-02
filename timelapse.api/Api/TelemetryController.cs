@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using timelapse.api.Helpers;
 using timelapse.core.Helpers;
 using timelapse.core.models;
 using timelapse.infrastructure;
@@ -30,7 +31,9 @@ namespace timelapse.api{
         // involved, so this stays open regardless of the class-level [Authorize] above.
         [AllowAnonymous]
         [HttpPost]
-        public ActionResult<Telemetry> Post([FromForm] TelemetryPostModel model){
+        public ActionResult<Telemetry> Post([FromForm] TelemetryPostModel model,
+                [FromHeader(Name = FirmwareReportHelper.VersionHeader)] string? firmwareVersion = null,
+                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard = null){
 
             // _logger.LogInformation("In Telemetry Post");
             // _logger.LogInformation("SerialNumber: " + model.SerialNumber);
@@ -67,6 +70,7 @@ namespace timelapse.api{
                 UptimeSeconds = model.UptimeSeconds
             };
             _appDbContext.Telemetry.Add(telemetry);
+            FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard);
             _appDbContext.SaveChanges();
 
             RecordGpsFixIfNew(device.Id, telemetry);
@@ -85,7 +89,9 @@ namespace timelapse.api{
 
         [AllowAnonymous]
         [HttpPost("Batch")]
-        public ActionResult PostBatch([FromForm] TelemetryBatchPostModel model){
+        public ActionResult PostBatch([FromForm] TelemetryBatchPostModel model,
+                [FromHeader(Name = FirmwareReportHelper.VersionHeader)] string? firmwareVersion = null,
+                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard = null){
 
             Device device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == model.SerialNumber);
             if(device==null){
@@ -129,6 +135,7 @@ namespace timelapse.api{
             }).ToList();
 
             _appDbContext.Telemetry.AddRange(saved);
+            FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard);
             _appDbContext.SaveChanges();
 
             // Oldest first, and only when the fix changes - every record between fixes repeats the

@@ -99,6 +99,10 @@ public class DeviceUpdateService
         device.AutoSyncPeriodS = request.AutoSyncPeriodS;
         device.ConfigCheckIntervalS = request.ConfigCheckIntervalS;
         device.ResetSetupApAttempts = request.ResetSetupApAttempts;
+        if (request.AllowFirmwareOverCellular.HasValue)
+        {
+            device.AllowFirmwareOverCellular = request.AllowFirmwareOverCellular.Value;
+        }
 
         if (loc?.Latitude != null && loc.Longitude != null)
         {

@@ -20,6 +20,15 @@ namespace timelapse.api.Pages
         private AppDbContext _appDbContext;
         private StorageHelper _storageHelper;
         private DeviceUpdateService _deviceUpdateService;
+        private FirmwareService _firmwareService;
+
+        // Over-the-air update target - see Device.TargetFirmwareId. Bound separately from Device so
+        // it goes through FirmwareService.SetTarget (board check, copying the size/hash).
+        [BindProperty]
+        public int? TargetFirmwareId {get; set;}
+
+        // Images offered in the target dropdown: the device's own board if it has reported one.
+        public List<Firmware> FirmwareChoices {get; private set;} = new();
 
         // public List<Device> devices {get;}
 
@@ -49,8 +58,9 @@ namespace timelapse.api.Pages
         [BindProperty]
         public int? HeightMM {get; set;}
 
-        public DeviceEditModel(ILogger<DeviceEditModel> logger, AppDbContext appDbContext, IConfiguration configuration, DeviceUpdateService deviceUpdateService)
+        public DeviceEditModel(ILogger<DeviceEditModel> logger, AppDbContext appDbContext, IConfiguration configuration, DeviceUpdateService deviceUpdateService, FirmwareService firmwareService)
         {
+            _firmwareService = firmwareService;
             _logger = logger;
             _appDbContext = appDbContext;
             _deviceUpdateService = deviceUpdateService;
@@ -85,6 +95,8 @@ namespace timelapse.api.Pages
                 return NotFound();
             }
 
+            TargetFirmwareId = Device.TargetFirmwareId;
+            LoadFirmwareChoices(Device);
             return Page();
         }
 
@@ -128,6 +140,7 @@ namespace timelapse.api.Pages
                 WifiSsid = Device.WifiSsid ?? "",
                 WifiPassword = Device.WifiPassword ?? "",
                 NetworkConfigRevision = Device.NetworkConfigRevision,
+                AllowFirmwareOverCellular = Device.AllowFirmwareOverCellular,
                 Location = new DeviceLocationUpdateRequest{
                     LocationMoved = LocationMoved,
                     Description = LocationDescription,
@@ -141,7 +154,20 @@ namespace timelapse.api.Pages
 
             var result = _deviceUpdateService.ApplyUpdate(device, request);
 
+            var firmwareError = _firmwareService.SetTarget(device, TargetFirmwareId);
+            if(firmwareError != null){
+                result.Success = false;
+                result.Errors["TargetFirmwareId"] = firmwareError;
+            }
+
             if(!result.Success){
+                LoadFirmwareChoices(device);
+                // The bound Device lacks the read-only firmware report fields - show the stored ones.
+                Device.FirmwareVersion = device.FirmwareVersion;
+                Device.FirmwareBoard = device.FirmwareBoard;
+                Device.FirmwareReportedAt = device.FirmwareReportedAt;
+                Device.FirmwareUpdateStatus = device.FirmwareUpdateStatus;
+                Device.FirmwareUpdateStatusAt = device.FirmwareUpdateStatusAt;
                 foreach(var error in result.Errors){
                     // Network config errors are keyed by Device property name - prefix them so
                     // they land next to their fields (asp-validation-for="Device.WifiSsid" etc.).
@@ -155,6 +181,14 @@ namespace timelapse.api.Pages
             await _appDbContext.SaveChangesAsync();
 
             return RedirectToPage("./Index");
+        }
+
+        private void LoadFirmwareChoices(Device device)
+        {
+            FirmwareChoices = _appDbContext.Firmware
+                .Where(f => string.IsNullOrEmpty(device.FirmwareBoard) || f.Board == device.FirmwareBoard)
+                .OrderByDescending(f => f.UploadedAt)
+                .ToList();
         }
     }
 //#pragma warning restore CS8618

@@ -33,12 +33,40 @@
 #include <esp_sntp.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
+#include <mbedtls/sha256.h>
 #include <vector>
 #include <algorithm>
 #include <cstdarg>
 
 #include "utilities.h"
 #include "secrets.h"
+
+// FIRMWARE_VERSION / FIRMWARE_BOARD, generated each build by scripts/firmware_version.py (see
+// platformio.ini's extra_scripts). The fallbacks only apply to a build that skipped the script.
+#if __has_include("firmware_version.h")
+#include "firmware_version.h"
+#endif
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "unknown"
+#endif
+#ifndef FIRMWARE_BOARD
+#define FIRMWARE_BOARD "unknown"
+#endif
+// Read back out of an uploaded .bin by the API (FirmwareService.ReadMarker) to learn the image's
+// board and version, so it can't be filed under the wrong ones. Referenced in otaCheckBootState()
+// so the linker keeps it.
+const char FIRMWARE_ID_MARKER[] __attribute__((used)) = "ENVIROCAM_FW|" FIRMWARE_BOARD "|" FIRMWARE_VERSION "|";
+
+// Tells the Arduino core (initArduino()) not to mark a freshly-installed OTA image valid on its own
+// at startup - this firmware decides that itself, once the new image has reached the API on its
+// first wake (see otaConfirmTrialIfPending()). Until then the image is on trial: a crash, hang or
+// reset sends the bootloader back to the previous firmware.
+extern "C" bool verifyRollbackLater()
+{
+    return true;
+}
 
 // TINY_GSM_MODEM_* is set by utilities.h based on the board #define above - must come after it.
 // Used for the SIM7670G's onboard GNSS receiver (see updateGeoLocationIfDue()) and, when WiFi
@@ -607,6 +635,30 @@ ApiConnection g_apiConn;
 // The API's Device.NetworkConfigRevision, as last seen in a config response this wake (-1 = not
 // seen: no response yet, or an API too old to have it) - see syncNetworkConfig().
 long g_serverNetworkRevision = -1;
+
+// ---- Over-the-air firmware update (see otaUpdateIfDue()) ----
+// The update target from this wake's config response (Device.TargetFirmware* on the API). RAM
+// only: every full sync gets a fresh copy with its telemetry response.
+struct OtaTarget {
+    bool seen = false;          // a config response this wake carried the fields
+    long id = 0;
+    String version;             // empty = no update wanted
+    uint32_t size = 0;
+    String sha256;              // lowercase hex
+    bool allowOverCellular = true;
+};
+OtaTarget g_otaTarget;
+// This boot is a freshly-installed image's trial run (ESP_OTA_IMG_PENDING_VERIFY) - see
+// otaCheckBootState(). Forces a sync, and is cleared once the API has been reached.
+bool g_otaTrial = false;
+// A new image has been written and set as the boot partition - loop() restarts into it instead of
+// deep-sleeping.
+bool g_otaRebootPending = false;
+// Backoff after a failed download/install, so a broken download isn't retried every sync. RTC, so a
+// power cycle (or the restart after a successful update) clears it.
+RTC_DATA_ATTR int otaConsecutiveFailures = 0;
+RTC_DATA_ATTR time_t otaRetryNotBeforeUtc = 0;
+void otaConfirmTrialIfPending();
 
 // Set when uploadPendingCoreDumps() gets one through this wake - see uploadPendingLogs(), which
 // always sends the log then, since it's the context for the crash.
@@ -1385,7 +1437,10 @@ void writeDeviceConfig(const DeviceConfig &config)
 // already live for the Raspberry Pi units (see scripts/uploadPending.py).
 void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &config)
 {
-    DynamicJsonDocument doc(1152);
+    // The device object (~45 fields, ~2 KB of text) is copied into the document, strings included,
+    // since the input is a String - 3072 leaves headroom now it also carries the OTA target fields
+    // (version, size, 64-char SHA-256). Too small fails the whole parse (NoMemory), not just a field.
+    DynamicJsonDocument doc(3072);
     DeserializationError err = deserializeJson(doc, responseBody);
     if (err) {
         logf("Failed to parse API response: %s", err.c_str());
@@ -1401,6 +1456,17 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
     if (!device["networkConfigRevision"].isNull()) {
         g_serverNetworkRevision = device["networkConfigRevision"].as<long>();
     }
+    if (!device["targetFirmwareVersion"].isNull()) {
+        g_otaTarget.seen = true;
+        g_otaTarget.id = device["targetFirmwareId"] | 0L;
+        g_otaTarget.version = device["targetFirmwareVersion"] | "";
+        g_otaTarget.size = device["targetFirmwareSize"] | 0UL;
+        g_otaTarget.sha256 = device["targetFirmwareSha256"] | "";
+        g_otaTarget.sha256.toLowerCase();
+        g_otaTarget.allowOverCellular = device["allowFirmwareOverCellular"] | true;
+    }
+    // Any config response means this boot reached the API - enough to keep a trial firmware.
+    otaConfirmTrialIfPending();
 
     DeviceConfig newConfig = config;
     applyConfigFields(device, newConfig);
@@ -2320,6 +2386,12 @@ int readHttpResponse(ApiConnection &conn, Client &client, String &responseBody)
     return statusCode;
 }
 
+// Sent on every API request so the server knows what each board runs (Device.FirmwareVersion).
+String firmwareHeaders()
+{
+    return "X-Firmware-Version: " FIRMWARE_VERSION "\r\nX-Firmware-Board: " FIRMWARE_BOARD "\r\n";
+}
+
 // extraHeaders: complete "Name: value\r\n" lines, e.g. the device secret (see deviceSecretHeader()).
 int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &endpoint, const std::vector<HttpFormField> &fields,
                        const String &fileFieldName, const String &fileName, File *file, String &responseBody,
@@ -2378,6 +2450,7 @@ int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &e
     head += "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n";
     head += "Content-Length: " + String((unsigned)contentLength) + "\r\n";
     head += extraHeaders;
+    head += firmwareHeaders();
     head += "Connection: keep-alive\r\n\r\n";
     head += startPart;
     bool writeOk = clientWriteAll(client, head);
@@ -2432,7 +2505,8 @@ int getApi(ApiConnection &conn, const String &apiUrl, const String &endpointAndQ
     }
     Client &client = *clientPtr;
 
-    String head = "GET " + path + " HTTP/1.1\r\nHost: " + api.host + "\r\n" + extraHeaders + "Connection: keep-alive\r\n\r\n";
+    String head = "GET " + path + " HTTP/1.1\r\nHost: " + api.host + "\r\n" + extraHeaders + firmwareHeaders() +
+                  "Connection: keep-alive\r\n\r\n";
     if (!clientWriteAll(client, head)) {
         closeApiConnection(conn);
         conn.isOpen = false;
@@ -5022,6 +5096,370 @@ void syncNetworkConfig(const String &deviceId, const DeviceConfig &config)
     }
 }
 
+// ---- Over-the-air firmware update ----
+// The API offers one image per device (Device.TargetFirmware* - picked on the website's device
+// edit page, uploaded on its Firmware page). On a full sync, if that version differs from
+// FIRMWARE_VERSION, otaUpdateIfDue() streams it into the idle app partition (app3M_fat9M_16MB.csv
+// has two 3 MB slots), checks its SHA-256 and size, makes it the boot partition, and loop()
+// restarts into it.
+//
+// The new image then boots on trial (ESP_OTA_IMG_PENDING_VERIFY - see verifyRollbackLater()): that
+// boot forces a sync, and the first config response from the API confirms it
+// (otaConfirmTrialIfPending()). If it crashes, hangs or resets first, the bootloader goes back to
+// the previous image; if it gets through the wake without reaching the API, loop() rolls it back
+// itself. The previous firmware then notices (otaCheckBootState()), counts the failure against
+// that version - giving up on it after OTA_MAX_TRIAL_FAILURES - and reports it to the API.
+//
+// State that has to survive those restarts lives in NVS (Preferences namespace "envirocam", next
+// to the device secret), not RTC memory: a restart re-initialises RTC_DATA_ATTR variables.
+#define OTA_MIN_BATTERY_PERCENT  40          // don't start a ~1-3 min radio-on download below this
+#define OTA_MAX_TRIAL_FAILURES   2           // trial boots a version may fail before it's given up on
+#define OTA_IDLE_TIMEOUT_MS      30000       // abort a download that stalls this long
+#define OTA_BACKOFF_BASE_S       (30 * 60)   // after a failed download: 30 min, doubling...
+#define OTA_BACKOFF_MAX_S        (6 * 3600)  // ...up to 6 h
+#define OTA_PREFS_NAMESPACE      "envirocam"
+
+String deviceSecretHeader();
+
+String otaPrefGet(const char *key)
+{
+    Preferences prefs;
+    prefs.begin(OTA_PREFS_NAMESPACE, true);
+    String value = prefs.isKey(key) ? prefs.getString(key, "") : String("");
+    prefs.end();
+    return value;
+}
+
+void otaPrefSet(const char *key, const String &value)
+{
+    Preferences prefs;
+    prefs.begin(OTA_PREFS_NAMESPACE, false);
+    if (value.length() == 0) {
+        prefs.remove(key);
+    } else {
+        prefs.putString(key, value);
+    }
+    prefs.end();
+}
+
+// Queues a one-line outcome for the API (Device.FirmwareUpdateStatus) - sent on the next sync by
+// otaReportStatusIfPending(), kept in NVS until then.
+void otaQueueStatus(const String &status)
+{
+    logLine("Firmware update: " + status);
+    otaPrefSet("ota_report", status);
+}
+
+// Early every boot (after SD logging is up): logs what's running, notices a trial boot, and
+// notices an update that didn't stick (the bootloader or loop() rolled it back).
+void otaCheckBootState()
+{
+    if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
+        // Skips "ENVIROCAM_FW|" - prints "<board>|<version>|". Using the marker itself is also
+        // what keeps it in the image for the server to find.
+        logf("Firmware: %s", FIRMWARE_ID_MARKER + 13);
+    }
+
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if (running != nullptr && esp_ota_get_state_partition(running, &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        g_otaTrial = true;
+        logf("Trial boot of firmware %s - kept once it reaches the server this wake, otherwise the previous "
+             "firmware comes back", FIRMWARE_VERSION);
+    }
+
+    String pending = otaPrefGet("ota_pending");
+    if (pending.length() == 0 || pending == FIRMWARE_VERSION) {
+        return;   // nothing in flight, or this is the new image (confirmed later, or on trial now)
+    }
+    // We restarted into `pending` and are now running something else: it was rolled back.
+    String why = otaPrefGet("ota_fail_why");
+    if (why.length() == 0) {
+        why = "crashed or reset before reaching the server";
+    }
+    int failures = 1;
+    if (otaPrefGet("ota_bad") == pending) {
+        failures = otaPrefGet("ota_bad_n").toInt() + 1;
+    }
+    otaPrefSet("ota_bad", pending);
+    otaPrefSet("ota_bad_n", String(failures));
+    otaPrefSet("ota_pending", "");
+    otaPrefSet("ota_fail_why", "");
+    otaQueueStatus("Rolled back from " + pending + " to " + FIRMWARE_VERSION + " - it " + why +
+                   (failures >= OTA_MAX_TRIAL_FAILURES ? String(" (failed ") + failures + " times - not trying it again)"
+                                                       : String(" (will try it once more)")));
+}
+
+void otaConfirmTrialIfPending()
+{
+    if (!g_otaTrial) {
+        return;
+    }
+    g_otaTrial = false;
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err != ESP_OK) {
+        logf("Couldn't confirm firmware %s (%s) - it may still be rolled back", FIRMWARE_VERSION, esp_err_to_name(err));
+        return;
+    }
+    String from = otaPrefGet("ota_from");
+    otaPrefSet("ota_pending", "");
+    otaPrefSet("ota_from", "");
+    otaPrefSet("ota_bad", "");
+    otaPrefSet("ota_bad_n", "");
+    otaQueueStatus("Updated to " + String(FIRMWARE_VERSION) + (from.length() ? " from " + from : String("")));
+}
+
+// Called from loop() right before deep sleep: a trial image that got through a whole wake without
+// reaching the API is rolled back now (restarting into the previous firmware) rather than left for
+// the bootloader to catch on the next boot - so the reason gets recorded.
+void otaRollBackUnconfirmedTrial()
+{
+    if (!g_otaTrial) {
+        return;
+    }
+    logf("Firmware %s didn't reach the server on its trial wake - rolling back to the previous firmware", FIRMWARE_VERSION);
+    otaPrefSet("ota_fail_why", "didn't reach the server on its first wake");
+    delay(200);
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+    // Only returns if there's no valid previous image to go back to.
+    logLine("No previous firmware to roll back to - keeping this one");
+    g_otaTrial = false;
+}
+
+void otaReportStatusIfPending(const String &deviceId, const DeviceConfig &config)
+{
+    String status = otaPrefGet("ota_report");
+    if (status.length() == 0) {
+        return;
+    }
+    std::vector<HttpFormField> fields = {{"SerialNumber", deviceId}, {"Status", status}};
+    String body;
+    int code = postMultipartForm(g_apiConn, config.apiUrl, "Firmware/Status", fields, "", "", nullptr, body, 0,
+                                 "image/jpeg", deviceSecretHeader());
+    if (code == 200) {
+        otaPrefSet("ota_report", "");
+    } else {
+        logf("Firmware status report failed (status %d) - will retry next sync", code);
+    }
+}
+
+void otaRecordDownloadFailure()
+{
+    otaConsecutiveFailures++;
+    int doublings = std::min(otaConsecutiveFailures - 1, 8);
+    uint32_t backoffS = std::min((uint32_t)OTA_BACKOFF_BASE_S << doublings, (uint32_t)OTA_BACKOFF_MAX_S);
+    otaRetryNotBeforeUtc = time(nullptr) + backoffS;
+    logf("Firmware download failed %d time(s) in a row - next try in %u s", otaConsecutiveFailures, backoffS);
+}
+
+// GETs the target image over the shared API connection and streams it into the idle app partition,
+// hashing as it goes. Returns true once the image is verified and set as the boot partition. Needs
+// a Content-Length response (FirmwareController.Binary sends one) - it's how the download knows
+// it's complete, and is checked against the expected size before anything is written.
+bool otaDownloadAndInstall(const String &deviceId, const DeviceConfig &config)
+{
+    ParsedUrl api = parseApiUrl(config.apiUrl);
+    String path = api.path;
+    if (!path.endsWith("/")) {
+        path += "/";
+    }
+    path += "Firmware/" + String(g_otaTarget.id) + "/Binary?serialNumber=" + deviceId;
+    logf("GET %s://%s:%u%s", api.https ? "https" : "http", api.host.c_str(), api.port, path.c_str());
+
+    Client *clientPtr = connectApiClient(g_apiConn, api);
+    if (clientPtr == nullptr) {
+        logf("Connection to %s:%u failed", api.host.c_str(), api.port);
+        return false;
+    }
+    Client &client = *clientPtr;
+    String head = "GET " + path + " HTTP/1.1\r\nHost: " + api.host + "\r\n" + deviceSecretHeader() + firmwareHeaders() +
+                  "Connection: keep-alive\r\n\r\n";
+    if (!clientWriteAll(client, head)) {
+        closeApiConnection(g_apiConn);
+        return false;
+    }
+
+    // Status line + headers.
+    int statusCode = 0;
+    long contentLength = -1;
+    bool chunked = false;
+    uint32_t start = millis();
+    while ((client.connected() || client.available()) && millis() - start < 20000) {
+        if (!client.available()) {
+            delay(5);
+            continue;
+        }
+        String line = client.readStringUntil('\n');
+        if (line.startsWith("HTTP/1.1")) {
+            statusCode = line.substring(9, 12).toInt();
+        }
+        String lower = line;
+        lower.toLowerCase();
+        if (lower.startsWith("content-length:")) {
+            contentLength = lower.substring(15).toInt();
+        }
+        if (lower.startsWith("transfer-encoding:") && lower.indexOf("chunked") >= 0) {
+            chunked = true;
+        }
+        if (line == "\r") {
+            break;
+        }
+    }
+    if (statusCode != 200 || chunked || contentLength != (long)g_otaTarget.size) {
+        logf("Firmware download refused: status %d, %s %ld bytes (expected %u)", statusCode,
+             chunked ? "chunked," : "length", contentLength, g_otaTarget.size);
+        closeApiConnection(g_apiConn);   // body (if any) left unread - can't reuse the connection
+        return false;
+    }
+
+    if (!Update.begin(g_otaTarget.size, U_FLASH)) {
+        logf("Firmware update couldn't start: %s", Update.errorString());
+        closeApiConnection(g_apiConn);
+        return false;
+    }
+
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts(&sha, 0);
+
+    static uint8_t buffer[4096];   // static - too big to want on the loop task's stack
+    uint32_t received = 0;
+    uint32_t lastDataMs = millis();
+    uint32_t startMs = millis();
+    int nextProgressPct = 25;
+    bool ok = true;
+    while (received < g_otaTarget.size) {
+        size_t want = std::min((size_t)sizeof(buffer), (size_t)(g_otaTarget.size - received));
+        int n = client.available() ? client.read(buffer, want) : 0;
+        if (n > 0) {
+            mbedtls_sha256_update(&sha, buffer, n);
+            if (Update.write(buffer, n) != (size_t)n) {
+                logf("Firmware flash write failed at %u bytes: %s", received, Update.errorString());
+                ok = false;
+                break;
+            }
+            received += n;
+            lastDataMs = millis();
+            int pct = (int)((uint64_t)received * 100 / g_otaTarget.size);
+            if (pct >= nextProgressPct && received < g_otaTarget.size) {
+                logf("Firmware download %d%% (%u of %u bytes)", pct, received, g_otaTarget.size);
+                nextProgressPct += 25;
+            }
+            continue;
+        }
+        if (!client.connected() && !client.available()) {
+            logf("Connection dropped after %u of %u firmware bytes", received, g_otaTarget.size);
+            ok = false;
+            break;
+        }
+        if (millis() - lastDataMs > OTA_IDLE_TIMEOUT_MS) {
+            logf("Firmware download stalled after %u of %u bytes", received, g_otaTarget.size);
+            ok = false;
+            break;
+        }
+        delay(2);
+    }
+
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&sha, digest);
+    mbedtls_sha256_free(&sha);
+
+    if (!ok) {
+        Update.abort();
+        closeApiConnection(g_apiConn);
+        return false;
+    }
+    float seconds = (millis() - startMs) / 1000.0f;
+    logf("Firmware downloaded: %u bytes in %.1f s (%.1f KB/s)", received, seconds,
+         seconds > 0 ? received / 1024.0f / seconds : 0.0f);
+
+    char hex[65];
+    for (int i = 0; i < 32; i++) {
+        snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    }
+    if (g_otaTarget.sha256 != hex) {
+        logf("Firmware SHA-256 mismatch (got %s, expected %s) - discarding it", hex, g_otaTarget.sha256.c_str());
+        Update.abort();
+        return false;   // body fully read - the connection is still fine to reuse
+    }
+    if (!Update.end()) {
+        logf("Firmware image rejected: %s", Update.errorString());
+        return false;
+    }
+    return true;
+}
+
+// On a full sync, once the uploads are done: report any pending update outcome, then install the
+// target firmware if there is one this board isn't running and conditions allow.
+void otaUpdateIfDue(const String &deviceId, const DeviceConfig &config)
+{
+    if (!uplinkConnected()) {
+        return;
+    }
+    otaReportStatusIfPending(deviceId, config);
+
+    if (!g_otaTarget.seen) {
+        return;
+    }
+    if (g_otaTarget.version.length() == 0) {
+        if (otaPrefGet("ota_bad").length() > 0) {
+            otaPrefSet("ota_bad", "");   // target cleared on the website - forget past failures
+            otaPrefSet("ota_bad_n", "");
+        }
+        return;
+    }
+    if (g_otaTarget.version == FIRMWARE_VERSION) {
+        return;
+    }
+    if (g_otaTrial) {
+        return;   // a trial image doesn't chain straight into another update
+    }
+    if (otaPrefGet("ota_bad") == g_otaTarget.version && otaPrefGet("ota_bad_n").toInt() >= OTA_MAX_TRIAL_FAILURES) {
+        logf("Not updating to %s - it failed its trial boot %d times on this board. Upload a new build, or clear "
+             "the target, to reset this.", g_otaTarget.version.c_str(), OTA_MAX_TRIAL_FAILURES);
+        return;
+    }
+    if (g_uplink == UPLINK_CELL && !g_otaTarget.allowOverCellular) {
+        logf("Firmware %s waiting for WiFi - downloads over cellular are switched off for this device",
+             g_otaTarget.version.c_str());
+        return;
+    }
+    uint8_t batteryPercent = get_battery_percent(get_battery_voltage());
+    if (batteryPercent < OTA_MIN_BATTERY_PERCENT) {
+        logf("Firmware %s waiting - battery at %u%% (needs %d%%)", g_otaTarget.version.c_str(), batteryPercent,
+             OTA_MIN_BATTERY_PERCENT);
+        return;
+    }
+    time_t now = time(nullptr);
+    if (otaRetryNotBeforeUtc != 0 && now < otaRetryNotBeforeUtc && otaRetryNotBeforeUtc - now <= OTA_BACKOFF_MAX_S) {
+        return;   // backing off after a failed download - logged when it failed
+    }
+    const esp_partition_t *next = esp_ota_get_next_update_partition(nullptr);
+    if (next == nullptr || g_otaTarget.size == 0 || g_otaTarget.size > next->size || g_otaTarget.sha256.length() != 64) {
+        logf("Firmware %s can't be installed: %u bytes, slot %u bytes, hash %u chars", g_otaTarget.version.c_str(),
+             g_otaTarget.size, next ? (unsigned)next->size : 0, (unsigned)g_otaTarget.sha256.length());
+        return;
+    }
+
+    logf("Updating firmware %s -> %s (%u bytes over %s)", FIRMWARE_VERSION, g_otaTarget.version.c_str(),
+         g_otaTarget.size, g_uplink == UPLINK_CELL ? "cellular" : "WiFi");
+    if (!otaDownloadAndInstall(deviceId, config)) {
+        otaRecordDownloadFailure();
+        otaQueueStatus("Download of " + g_otaTarget.version + " failed - see the device log");
+        otaReportStatusIfPending(deviceId, config);
+        return;
+    }
+    otaConsecutiveFailures = 0;
+    otaRetryNotBeforeUtc = 0;
+    otaPrefSet("ota_pending", g_otaTarget.version);
+    otaPrefSet("ota_from", FIRMWARE_VERSION);
+    otaPrefSet("ota_fail_why", "");
+    otaQueueStatus("Installed " + g_otaTarget.version + " - restarting into it for its trial boot");
+    otaReportStatusIfPending(deviceId, config);
+    g_otaRebootPending = true;
+}
+
 void runWakeCycle()
 {
     // Turn on the camera power
@@ -5049,6 +5487,9 @@ void runWakeCycle()
     // Before the setup AP window (which can run 180 s) - an orphaned modem has been draining the
     // battery since whatever reset left it on. See powerOffModemLeftRunning().
     powerOffModemLeftRunning();
+
+    // Logs the running firmware, and notices a trial boot or a rolled-back update.
+    otaCheckBootState();
 
     // Both before any sync attempt below - see CLOCK_SESSION_FILE / onClockSyncedThisWake().
     updateClockSession();
@@ -5097,7 +5538,8 @@ void runWakeCycle()
     // SYNC_EARLY_TOLERANCE_S: the sleep is sized to autoSyncPeriodS (see computeSleepSeconds()), so
     // a wake landing a second or two short of it must still count as due.
     bool needsSync = (lastSyncTime == 0) || (now < lastSyncTime) || (now - lastSyncTime + SYNC_EARLY_TOLERANCE_S >= (time_t)deviceConfig.autoSyncPeriodS)
-                      || readForceSyncFlag() || deviceConfig.supportMode || nightCheckin;
+                      || readForceSyncFlag() || deviceConfig.supportMode || nightCheckin
+                      || g_otaTrial;   // a trial firmware has to reach the API this wake to be kept
 
     // Between full syncs: just fetch config (see checkConfigOnly()) - no telemetry/image/log
     // uploads, which are most of a sync's airtime. Not at night: the hourly check-in is already
@@ -5245,6 +5687,10 @@ void runWakeCycle()
         bool uplinkIsUp = uplinkConnected();
         uploadPendingCoreDumps(deviceId, deviceConfig, uplinkIsUp);
         uploadPendingLogs(deviceId, deviceConfig, uplinkIsUp);
+
+        // Last of the uploads: an update download is the biggest single transfer, and is the
+        // one thing here that can wait for a later sync.
+        otaUpdateIfDue(deviceId, deviceConfig);
     }
 
     // See the comment by needsSync above. FORCE_SYNC_FILE set here means next boot resyncs
@@ -5323,6 +5769,7 @@ String buildStatusHtml(uint32_t windowRemainingS)
                   "<style>body{font-size:1.4em}</style>"
                   "</head><body>";
     html += "<h1>EnviroCam " + getDeviceId() + "</h1>";
+    html += "<p>Firmware " FIRMWARE_VERSION "</p>";
     // Live view: the <img> re-requests "/frame" (one JPEG per request - see runSetupApWindow())
     // SETUP_AP_STREAM_FRAME_INTERVAL_MS after each one loads. Deliberately not a continuous
     // multipart/x-mixed-replace stream, as it used to be: WebServer handles one client at a time
@@ -5985,6 +6432,15 @@ void loop()
     // there (or a future code path) could skip that, and the modem drains the battery if left on
     // through deep sleep. No-op when it's already off.
     modemPowerOff();
+
+    // A new firmware image was installed this wake - restart into it (its trial boot) instead of
+    // sleeping. And a trial image that never reached the API goes back to the previous firmware.
+    if (g_otaRebootPending) {
+        logLine("Restarting into the new firmware");
+        delay(200);
+        esp_restart();
+    }
+    otaRollBackUnconfirmedTrial();
 
     // Support mode (set remotely via the API - see DeviceConfig::supportMode) keeps the board
     // awake instead of deep-sleeping, repeating the normal capture/telemetry/upload cycle on

@@ -215,6 +215,44 @@ ViewData["Title"] = "Edit";
             </script>
             <hr />
 
+            <h5>Firmware</h5>
+            <p class="mb-1">
+                Running:
+                @if (string.IsNullOrEmpty(Model.Device.FirmwareVersion))
+                {
+                    <span class="text-muted">not reported yet (firmware from before OTA support)</span>
+                }
+                else
+                {
+                    <code>@Model.Device.FirmwareVersion</code> <span class="text-muted">on @Model.Device.FirmwareBoard, reported @Model.Device.FirmwareReportedAt?.ToString("yyyy-MM-dd HH:mm") UTC</span>
+                }
+            </p>
+            @if (!string.IsNullOrEmpty(Model.Device.FirmwareUpdateStatus))
+            {
+                <p class="mb-2">Last update report: @Model.Device.FirmwareUpdateStatus <span class="text-muted">(@Model.Device.FirmwareUpdateStatusAt?.ToString("yyyy-MM-dd HH:mm") UTC)</span></p>
+            }
+            <div class="form-group" class="col-md-6">
+                <label asp-for="TargetFirmwareId" class="control-label">Update to</label>
+                <select asp-for="TargetFirmwareId" class="form-control">
+                    <option value="">No update - stay on the running firmware</option>
+                    @foreach (var fw in Model.FirmwareChoices)
+                    {
+                        <option value="@fw.Id">@fw.Version (@fw.Board, @fw.UploadedAt.ToString("yyyy-MM-dd")@(string.IsNullOrEmpty(fw.Notes) ? "" : " - " + fw.Notes))</option>
+                    }
+                </select>
+                <small class="form-text text-muted">
+                    The board downloads it next time it syncs, switches to it, and keeps it only if it reaches the server
+                    on its first wake - otherwise it goes back to the previous firmware by itself. Upload images on the
+                    <a asp-page="/Firmware">Firmware</a> page.
+                </small>
+                <span asp-validation-for="TargetFirmwareId" class="text-danger d-block"></span>
+            </div>
+            <div class="form-check" class="col-md-12">
+                <input asp-for="Device.AllowFirmwareOverCellular" class="form-check-input" type="checkbox">
+                <label class="form-check-label" asp-for="Device.AllowFirmwareOverCellular">Allow firmware download over cellular (about 1.2 MB)</label>
+            </div>
+            <hr />
+
             <div class="form-check" class="col-md-12">
                 <input asp-for="LocationMoved" class="form-check-input" type="checkbox"></input>
                 <label class="form-check-label" asp-for="LocationMoved">

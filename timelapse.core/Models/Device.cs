@@ -101,6 +101,35 @@ public class Device
     [System.Text.Json.Serialization.JsonIgnore]
     public string? DeviceSecretHash {get; set;}
 
+    // Over-the-air firmware update. Set TargetFirmwareId (from the device edit page) and the board
+    // downloads that image the next time it connects, if it isn't already running it - see
+    // FirmwareController and otaUpdateIfDue() in the .ino. The version/size/hash are copied here
+    // when the target is set, rather than read through the Firmware row, so they ride along in the
+    // Device object every Image/Telemetry/Config response already nests without needing an Include.
+    // Null/empty = no update wanted; the board stays on whatever it runs.
+    public int? TargetFirmwareId {get; set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Firmware? TargetFirmware {get; set;}
+    public string TargetFirmwareVersion {get; set;} = "";
+    public long TargetFirmwareSize {get; set;}
+    public string TargetFirmwareSha256 {get; set;} = "";
+    // Whether the board may download an update over LTE (about 1.2 MB). Over WiFi it always may.
+    public bool AllowFirmwareOverCellular {get; set;} = true;
+
+    // What the board says it's running - from the X-Firmware-Version/X-Firmware-Board headers on
+    // its API requests. Not sent back to the board.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? FirmwareVersion {get; set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? FirmwareBoard {get; set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? FirmwareReportedAt {get; set;}
+    // Last update outcome the board reported (installed, rolled back, download failed, ...).
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? FirmwareUpdateStatus {get; set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? FirmwareUpdateStatusAt {get; set;}
+
     [System.Text.Json.Serialization.JsonIgnore]
     public List<Telemetry> Telemetries {get;} = new List<Telemetry>();
 

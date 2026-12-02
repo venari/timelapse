@@ -2,3 +2,4 @@ secrets.cpp
 .pio/
 .pioenvs/
 .piolibdeps/
+firmware_version.h

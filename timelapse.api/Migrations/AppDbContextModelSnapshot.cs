@@ -298,6 +298,10 @@ namespace timelapse.api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<bool>("AllowFirmwareOverCellular")
+                        .HasColumnType("boolean")
+                        .HasColumnName("allow_firmware_over_cellular");
+
                     b.Property<string>("ApiUrl")
                         .IsRequired()
                         .HasColumnType("text")
@@ -339,6 +343,26 @@ namespace timelapse.api.Migrations
                     b.Property<bool>("EnableLongExposureAtNight")
                         .HasColumnType("boolean")
                         .HasColumnName("enable_long_exposure_at_night");
+
+                    b.Property<string>("FirmwareBoard")
+                        .HasColumnType("text")
+                        .HasColumnName("firmware_board");
+
+                    b.Property<DateTime?>("FirmwareReportedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("firmware_reported_at");
+
+                    b.Property<string>("FirmwareUpdateStatus")
+                        .HasColumnType("text")
+                        .HasColumnName("firmware_update_status");
+
+                    b.Property<DateTime?>("FirmwareUpdateStatusAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("firmware_update_status_at");
+
+                    b.Property<string>("FirmwareVersion")
+                        .HasColumnType("text")
+                        .HasColumnName("firmware_version");
 
                     b.Property<int>("GeoIntervalS")
                         .HasColumnType("integer")
@@ -403,6 +427,24 @@ namespace timelapse.api.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("support_mode");
 
+                    b.Property<int?>("TargetFirmwareId")
+                        .HasColumnType("integer")
+                        .HasColumnName("target_firmware_id");
+
+                    b.Property<string>("TargetFirmwareSha256")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("target_firmware_sha256");
+
+                    b.Property<long>("TargetFirmwareSize")
+                        .HasColumnType("bigint")
+                        .HasColumnName("target_firmware_size");
+
+                    b.Property<string>("TargetFirmwareVersion")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("target_firmware_version");
+
                     b.Property<int>("UtcOffsetMinutes")
                         .HasColumnType("integer")
                         .HasColumnName("utc_offset_minutes");
@@ -431,6 +473,9 @@ namespace timelapse.api.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_devices");
+
+                    b.HasIndex("TargetFirmwareId")
+                        .HasDatabaseName("ix_devices_target_firmware_id");
 
                     b.ToTable("devices", (string)null);
                 });
@@ -649,6 +694,63 @@ namespace timelapse.api.Migrations
                         .HasName("pk_event_types");
 
                     b.ToTable("event_types", (string)null);
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Firmware", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("BlobName")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("blob_name");
+
+                    b.Property<string>("Board")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("board");
+
+                    b.Property<string>("Notes")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("notes");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("sha256");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<DateTime>("UploadedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("uploaded_at");
+
+                    b.Property<string>("UploadedBy")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("uploaded_by");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_firmware");
+
+                    b.HasIndex("Board", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("ix_firmware_board_version");
+
+                    b.ToTable("firmware", (string)null);
                 });
 
             modelBuilder.Entity("timelapse.core.models.Image", b =>
@@ -966,6 +1068,17 @@ namespace timelapse.api.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_asp_net_user_tokens_asp_net_users_user_id");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Device", b =>
+                {
+                    b.HasOne("timelapse.core.models.Firmware", "TargetFirmware")
+                        .WithMany()
+                        .HasForeignKey("TargetFirmwareId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_devices_firmware_target_firmware_id");
+
+                    b.Navigation("TargetFirmware");
                 });
 
             modelBuilder.Entity("timelapse.core.models.DeviceLocation", b =>

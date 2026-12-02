@@ -71,6 +71,7 @@ builder.Services.AddControllers()
 
 builder.Services.AddDbContext<AppDbContext>();
 builder.Services.AddScoped<timelapse.api.Services.DeviceUpdateService>();
+builder.Services.AddScoped<timelapse.api.Services.FirmwareService>();
 
 builder.Services.AddTransient<IEmailSender, EmailSender>();
 builder.Services.Configure<AuthMessageSenderOptions>(builder.Configuration);
