@@ -1429,6 +1429,14 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
     }
 }
 
+// CR/LF are never valid in an SSID we'd join or a WPA passphrase (printable ASCII only).
+String stripCrLf(String value)
+{
+    value.replace("\r", "");
+    value.replace("\n", "");
+    return value;
+}
+
 // The WiFi network to join - WIFI_CREDENTIALS_FILE if an installer has set one from the setup AP
 // page (see the "/wifi" handler in runSetupApWindow()), otherwise the compiled-in WIFI_SSID/
 // WIFI_PASSWORD from secrets.cpp. Returns true if the SD override was used. There's deliberately
@@ -1450,8 +1458,10 @@ bool readWifiCredentials(String &ssid, String &password)
         logf("Ignoring unreadable " WIFI_CREDENTIALS_FILE " (%s) - using built-in WiFi network", err ? err.c_str() : "no ssid");
         return false;
     }
-    ssid = doc["ssid"].as<String>();
-    password = doc["password"].as<String>();
+    // CR/LF stripped - see stripCrLf(). A file written from a server config before that fix can
+    // still hold "<password>\r\n".
+    ssid = stripCrLf(doc["ssid"].as<String>());
+    password = stripCrLf(doc["password"].as<String>());
     return true;
 }
 
@@ -2339,7 +2349,12 @@ int postMultipartForm(ApiConnection &conn, const String &apiUrl, const String &e
         startPart += "Content-Disposition: form-data; name=\"" + fileFieldName + "\"; filename=\"" + fileName + "\"\r\n";
         startPart += "Content-Type: " + contentType + "\r\n\r\n";
     }
-    String endPart = "\r\n--" + boundary + "--\r\n";
+    // The CRLF before a boundary belongs to the delimiter, not the preceding part. Each field above
+    // already ends with one, so only file content (which doesn't) needs it added here - an extra
+    // one after a field became part of its value: the network config push's last field arrived
+    // as "<password>\r\n", the server stored it, and every later website save sent it back to
+    // the board, which couldn't then join WiFi (2026-12-01/02, 4WAY_HANDSHAKE_TIMEOUT).
+    String endPart = String(file != nullptr ? "\r\n" : "") + "--" + boundary + "--\r\n";
 
     size_t contentLength = startPart.length() + fileLength + endPart.length();
 
@@ -4910,8 +4925,10 @@ bool applyNetworkConfigResponse(const String &body, NetworkConfigState &state)
     }
     bool wifiEnabled = doc["wifiEnabled"] | true;
     bool cellularEnabled = doc["cellularEnabled"] | true;
-    String ssid = doc["wifiSsid"] | "";
-    String password = doc["wifiPassword"] | "";
+    // Stripped of CR/LF - never valid in a WPA passphrase, and older firmware's network config push
+    // left the server holding "<password>\r\n" (see postMultipartForm()'s endPart).
+    String ssid = stripCrLf(doc["wifiSsid"] | "");
+    String password = stripCrLf(doc["wifiPassword"] | "");
 
     state.revision = revision;
     if (!wifiEnabled && !cellularEnabled) {

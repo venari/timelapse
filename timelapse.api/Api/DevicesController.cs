@@ -241,19 +241,24 @@ namespace timelapse.api{
             }
             device.WifiEnabled = model.WifiEnabled;
             device.CellularEnabled = model.CellularEnabled;
-            device.WifiSsid = model.WifiSsid ?? "";
-            device.WifiPassword = model.WifiPassword ?? "";
+            // CR/LF stripped: board firmware before 2026-12-02 sent its last multipart field (the
+            // password) with a stray trailing "\r\n". Never valid in an SSID or WPA passphrase.
+            device.WifiSsid = StripCrLf(model.WifiSsid);
+            device.WifiPassword = StripCrLf(model.WifiPassword);
             device.NetworkConfigRevision++;
             _appDbContext.SaveChanges();
             _logger.LogInformation($"Device {device.Id} pushed network config, now revision {device.NetworkConfigRevision}");
             return NetworkConfigResult(device);
         }
 
+        private static string StripCrLf(string? value) => (value ?? "").Replace("\r", "").Replace("\n", "");
+
         private static object NetworkConfigResult(Device device) => new {
             device.WifiEnabled,
             device.CellularEnabled,
-            WifiSsid = device.WifiSsid ?? "",
-            WifiPassword = device.WifiPassword ?? "",
+            // Stripped on the way out too, for rows stored before the push handler did it.
+            WifiSsid = StripCrLf(device.WifiSsid),
+            WifiPassword = StripCrLf(device.WifiPassword),
             device.NetworkConfigRevision
         };
 
