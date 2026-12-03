@@ -560,6 +560,11 @@ RTC_DATA_ATTR bool g_modemIdentityLogged = false;
 // per wake. RTC memory, like g_modemIdentityLogged.
 RTC_DATA_ATTR bool g_modemRebootProbeDone = false;
 
+// How long modemCpofVerified()'s last AT+CPOF took to be acknowledged, and then for the modem to
+// stop answering - reported (and cleared) by runWakeCycle()'s teardown timing line.
+uint32_t g_modemCpofAckMs = 0;
+uint32_t g_modemCpofSilentMs = 0;
+
 // Defined further down (grouped with updateGeoLocationIfDue(), since they share the modem) but
 // referenced earlier by connectApiClient() / the upload functions / runWakeCycle().
 String effectiveApn(const DeviceConfig &config);
@@ -3585,13 +3590,23 @@ void logModemIdentityOnce()
     if (g_modemIdentityLogged) {
         return;
     }
+    // Drain first: the AT+IPR switch just before this leaves its echo and OK sitting in the UART
+    // buffer, and getModemInfo() stops at the first OK it sees - so on esp32 3 (2026-12-03) it
+    // logged "AT+IPR=460800" instead of the ATI reply. Only counts as logged once the reply has
+    // the IMEI in it, so a garbled read is retried at the next modem power-on.
+    delay(50);
+    while (SerialAT.available()) {
+        SerialAT.read();
+    }
     String info = modem.getModemInfo();
     info.replace("\r", " ");
     info.replace("\n", " ");
     info.trim();
-    if (info.length() > 0) {
+    if (info.indexOf("IMEI") >= 0) {
         logf("Modem identity (ATI): %s", info.c_str());
         g_modemIdentityLogged = true;
+    } else {
+        logf("Modem identity (ATI): unexpected reply, will retry next power-on: %s", info.c_str());
     }
 }
 
@@ -3970,9 +3985,14 @@ void modemPwrkeyHold()
 // hold only if the modem is demonstrably still answering, then re-checks.
 void modemCpofVerified()
 {
+    uint32_t start = millis();
     modem.sendAT(GF("+CPOF"));
     bool acked = modem.waitResponse(10000L) == 1;
-    if (modemStoppedAnswering(10000)) {
+    g_modemCpofAckMs = millis() - start;
+    start = millis();
+    bool silent = modemStoppedAnswering(10000);
+    g_modemCpofSilentMs = millis() - start;
+    if (silent) {
         if (!acked) {
             logLine("AT+CPOF not acknowledged, but modem has stopped answering AT - treating it as powered down");
         }
@@ -6007,15 +6027,35 @@ void runWakeCycle()
     syncNetworkConfig(getDeviceId(), deviceConfig);
     g_serverNetworkRevision = -1;
 
+    // Teardown timing (added 2026-12-03): on esp32 3's cellular config-check wakes, ~8 s of a
+    // ~20 s wake went between the last upload and sleep with nothing logged. One line per
+    // teardown splits it up, to decide whether the socket close / NETCLOSE before AT+CPOF (which
+    // detaches from the network itself) can be skipped.
+    bool cellTeardown = (g_uplink == UPLINK_CELL);
+    uint32_t teardownStartMs = millis();
+
     // The one close for the shared connection (see g_apiConn) - before the modem goes down.
     closeApiConnection(g_apiConn);
+    uint32_t closedMs = millis();
 
     // Unwedge the AT channel first (see modemRecoverAtChannel()) - otherwise a stalled upload's
     // pending send prompt swallows NETCLOSE and gprsDisconnect() burns its full 60s timeout.
     if (g_uplink == UPLINK_CELL && modemRecoverAtChannel()) {
         modem.gprsDisconnect();
     }
+    uint32_t netClosedMs = millis();
     modemPowerOff();
+    uint32_t endMs = millis();
+
+    if (cellTeardown || g_modemCpofAckMs || g_modemCpofSilentMs) {
+        logf("Teardown timing: connection close %lu ms, NETCLOSE %lu ms, modem power-off %lu ms "
+             "(CPOF ack %lu ms, then silent after %lu ms) - total %lu ms",
+             (unsigned long)(closedMs - teardownStartMs), (unsigned long)(netClosedMs - closedMs),
+             (unsigned long)(endMs - netClosedMs), (unsigned long)g_modemCpofAckMs,
+             (unsigned long)g_modemCpofSilentMs, (unsigned long)(endMs - teardownStartMs));
+    }
+    g_modemCpofAckMs = 0;
+    g_modemCpofSilentMs = 0;
 }
 
 // Escapes text for safe inclusion in buildStatusHtml()'s markup/attribute values - an SSID can
