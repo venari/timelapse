@@ -1,6 +1,6 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Battery, Thermometer, HardDrive, Camera, Pencil, ScrollText } from 'lucide-react';
+import { Battery, Thermometer, HardDrive, Camera, Pencil, ScrollText, Radio } from 'lucide-react';
 import type { Device } from '@/types';
 import { formatDistanceToNow } from 'date-fns';
 import { Link } from 'react-router-dom';
@@ -8,6 +8,27 @@ import { getImageUrl } from '@/lib/imageUtils';
 
 interface DeviceCardProps {
   device: Device;
+}
+
+// Over this long since the board last reached the server, "last seen" is shown as a warning.
+const LAST_SEEN_WARN_MS = 60 * 60 * 1000;
+
+// Heartbeat - see Device.lastSeenAt.
+export function LastSeen({ lastSeenAt }: { lastSeenAt?: string | null }) {
+  if (!lastSeenAt) {
+    return <p className="text-xs text-muted-foreground">Last seen: not yet recorded</p>;
+  }
+  const seen = new Date(lastSeenAt);
+  const stale = Date.now() - seen.getTime() > LAST_SEEN_WARN_MS;
+  return (
+    <p
+      className={`text-xs flex items-center gap-1 ${stale ? 'text-amber-600 font-medium' : 'text-muted-foreground'}`}
+      title={seen.toLocaleString()}
+    >
+      <Radio className="h-3 w-3" />
+      Last seen {formatDistanceToNow(seen, { addSuffix: true })}
+    </p>
+  );
 }
 
 export function DeviceCard({ device }: DeviceCardProps) {
@@ -42,6 +63,7 @@ export function DeviceCard({ device }: DeviceCardProps) {
               </Link>
             </CardTitle>
             <CardDescription>{device.serialNumber}</CardDescription>
+            <LastSeen lastSeenAt={device.lastSeenAt} />
           </div>
           <div className="flex items-start gap-2">
             <div className="flex gap-2 flex-wrap justify-end">

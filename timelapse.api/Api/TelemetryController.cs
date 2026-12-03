@@ -70,7 +70,7 @@ namespace timelapse.api{
                 UptimeSeconds = model.UptimeSeconds
             };
             _appDbContext.Telemetry.Add(telemetry);
-            FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, firmwareVersion, firmwareBoard);
             _appDbContext.SaveChanges();
 
             RecordGpsFixIfNew(device.Id, telemetry);
@@ -135,7 +135,7 @@ namespace timelapse.api{
             }).ToList();
 
             _appDbContext.Telemetry.AddRange(saved);
-            FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, firmwareVersion, firmwareBoard);
             _appDbContext.SaveChanges();
 
             // Oldest first, and only when the fix changes - every record between fixes repeats the

@@ -44,6 +44,7 @@
             <th scope="col"><i class="fa fa-wrench" data-toggle="tooltip" title="Service"></i></th>
             <th scope="col"><i class="fa fa-moon" data-toggle="tooltip" title="Hibernate Mode"></i></th>
             <th scope="col"><i class="fa fa-power-off" data-toggle="tooltip" title="Power Off"></i></th>
+            <th scope="col"><span data-toggle="tooltip" title="When the camera last reached the server (config check, telemetry or image)">Last seen</span></th>
             <th scope="col">Telemetry</th>
             <th scope="col" colspan="3">Battery</th>
             <th scope="col">Disk</th>
@@ -89,6 +90,14 @@
                         <td>
                             @if(device.PowerOff){
                                 <i class="fa fa-power-off" data-toggle="tooltip" title="Power Off"></i>
+                            }
+                        </td>
+                        <td>
+                            @* Heartbeat - see Device.LastSeenAt. *@
+                            @if (device.LastSeenAt.HasValue && DateTime.UtcNow - device.LastSeenAt.Value > TimeSpan.FromMinutes(60)){
+                                <span class="badge bg-warning text-dark">@device.LastSeenAt.Humanize()</span>
+                            } else {
+                                <span>@(device.LastSeenAt.HasValue ? device.LastSeenAt.Humanize() : "---")</span>
                             }
                         </td>
                         <td>

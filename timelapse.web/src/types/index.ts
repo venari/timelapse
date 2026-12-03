@@ -11,6 +11,9 @@ export interface Device {
   powerOff: boolean;
   service: boolean;
   wideAngle: boolean;
+  // Heartbeat: when the board last reached the API (config check, telemetry or image upload),
+  // UTC - see Device.LastSeenAt in timelapse.core. Null until it next checks in.
+  lastSeenAt?: string | null;
   // Only populated by GET /api/Devices/{id} (single-device), not the list endpoint.
   sleepDuringNight?: boolean;
   daytimeStartsAtH?: number;

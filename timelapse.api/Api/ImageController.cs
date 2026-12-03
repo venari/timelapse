@@ -63,6 +63,7 @@ namespace timelapse.api{
 
             // _logger.LogInformation("Add Image");
             _appDbContext.Images.Add(image);
+            DeviceContactHelper.Record(device);
             _appDbContext.SaveChanges();
             return image;
         }

@@ -161,6 +161,7 @@ namespace timelapse.api.Pages
                 Device.FirmwareReportedAt = device.FirmwareReportedAt;
                 Device.FirmwareUpdateStatus = device.FirmwareUpdateStatus;
                 Device.FirmwareUpdateStatusAt = device.FirmwareUpdateStatusAt;
+                Device.LastSeenAt = device.LastSeenAt;
                 foreach(var error in result.Errors){
                     // Network config errors are keyed by Device property name - prefix them so
                     // they land next to their fields (asp-validation-for="Device.WifiSsid" etc.).

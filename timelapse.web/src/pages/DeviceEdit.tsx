@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DeviceLocationMap } from '@/components/DeviceLocationMap';
+import { LastSeen } from '@/components/DeviceCard';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { DeviceUpdateRequest } from '@/types';
 
@@ -315,6 +316,7 @@ export function DeviceEdit() {
             <div className="space-y-2">
               <Label>Serial Number</Label>
               <Input value={device?.serialNumber ?? ''} disabled />
+              <LastSeen lastSeenAt={device?.lastSeenAt} />
             </div>
             <div className="space-y-2">
               <Label htmlFor="name">Name</Label>

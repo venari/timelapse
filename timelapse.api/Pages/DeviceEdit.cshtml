@@ -25,6 +25,12 @@ ViewData["Title"] = "Edit";
             <div class="form-group">
                 <label asp-for="Device.SerialNumber" class="control-label"></label>
                 <input asp-for="Device.SerialNumber" class="form-control" readonly/>
+                @* Heartbeat - see Device.LastSeenAt. *@
+                <small class="text-muted">Last heard from:
+                    @(Model.Device.LastSeenAt.HasValue
+                        ? Model.Device.LastSeenAt.Value.ToString("yyyy-MM-dd HH:mm") + " UTC (" + Humanizer.DateHumanizeExtensions.Humanize(Model.Device.LastSeenAt) + ")"
+                        : "not since this was added")
+                </small>
             </div>
             <div class="form-group">
                 <label asp-for="Device.Name" class="control-label"></label>

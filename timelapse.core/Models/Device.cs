@@ -130,6 +130,12 @@ public class Device
     [System.Text.Json.Serialization.JsonIgnore]
     public DateTime? FirmwareUpdateStatusAt {get; set;}
 
+    // Heartbeat: when the board last reached the API (config check, telemetry or image upload),
+    // UTC. Unlike the latest telemetry's timestamp, this is when it arrived, not when it was
+    // recorded - a board clearing a backlog sends old readings. Set by DeviceContactHelper.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? LastSeenAt {get; set;}
+
     [System.Text.Json.Serialization.JsonIgnore]
     public List<Telemetry> Telemetries {get;} = new List<Telemetry>();
 

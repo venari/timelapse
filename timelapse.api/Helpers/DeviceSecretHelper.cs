@@ -38,6 +38,17 @@ namespace timelapse.api.Helpers
     // headers the board sends on every API request. Returns true if anything changed (callers
     // save). FirmwareReportedAt is only bumped when the version changes or an hour has passed, so a
     // board checking in every minute doesn't turn every config read into a database write.
+    // Called on every request from a board (config check, telemetry, image upload) - see
+    // Device.LastSeenAt. The caller saves.
+    public static class DeviceContactHelper
+    {
+        public static void Record(Device device, string? firmwareVersion = null, string? firmwareBoard = null)
+        {
+            device.LastSeenAt = DateTime.UtcNow;
+            FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard);
+        }
+    }
+
     public static class FirmwareReportHelper
     {
         public const string VersionHeader = "X-Firmware-Version";

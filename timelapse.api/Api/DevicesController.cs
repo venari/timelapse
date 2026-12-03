@@ -64,6 +64,7 @@ namespace timelapse.api{
                 d.PowerOff,
                 d.Service,
                 d.WideAngle,
+                d.LastSeenAt,
                 LatestTelemetry = latestTelemetries.ContainsKey(d.Id) ? latestTelemetries[d.Id] : null,
                 LatestImage = latestImages.ContainsKey(d.Id) ? latestImages[d.Id] : null,
                 DeviceLocations = new List<DeviceLocation>()
@@ -142,6 +143,7 @@ namespace timelapse.api{
                 device.FirmwareReportedAt,
                 device.FirmwareUpdateStatus,
                 device.FirmwareUpdateStatusAt,
+                device.LastSeenAt,
                 LatestTelemetry = latestTelemetry,
                 LatestImage = latestImage,
                 DeviceLocations = deviceLocations
@@ -212,9 +214,9 @@ namespace timelapse.api{
                 }
                 return new NotFoundResult();
             }
-            if(FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard)){
-                _appDbContext.SaveChanges();
-            }
+            // Also the board's heartbeat - see Device.LastSeenAt.
+            DeviceContactHelper.Record(device, firmwareVersion, firmwareBoard);
+            _appDbContext.SaveChanges();
             return new { device };
         }
 

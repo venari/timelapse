@@ -376,6 +376,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("hibernate_mode");
 
+                    b.Property<DateTime?>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_seen_at");
+
                     b.Property<int>("LongExposureXclkHz")
                         .HasColumnType("integer")
                         .HasColumnName("long_exposure_xclk_hz");
