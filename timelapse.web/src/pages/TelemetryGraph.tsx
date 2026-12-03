@@ -253,9 +253,16 @@ export function TelemetryGraph() {
   // ESP32 devices can't report battery current - hide that series entirely when absent.
   const hasCurrent = chartData.some((d) => d.current != null);
 
-  // For short uptimes, minutes read better than "0.3 hrs".
+  // Pick the uptime unit from the largest value shown: an ESP32 is only awake for seconds per
+  // wake, so "0.003 hrs" is useless there; minutes suit uptimes under an hour; Pi devices that run
+  // for days stay in hours.
   const maxUptimeHours = Math.max(0, ...chartData.map((d) => d.uptimeHours ?? 0));
-  const uptimeInMinutes = maxUptimeHours > 0 && maxUptimeHours < 1;
+  const uptimeUnit =
+    maxUptimeHours > 0 && maxUptimeHours < 10 / 60
+      ? { perHour: 3600, axis: ' s', long: 'seconds', decimals: 0 }
+      : maxUptimeHours > 0 && maxUptimeHours < 1
+        ? { perHour: 60, axis: ' min', long: 'minutes', decimals: 0 }
+        : { perHour: 1, axis: ' hrs', long: 'hours', decimals: 1 };
 
   if (deviceLoading) {
     return (
@@ -611,24 +618,23 @@ export function TelemetryGraph() {
                       ticks={tickConfig.ticks}
                       tickFormatter={(timestamp) => format(new Date(timestamp), tickConfig.format)}
                     />
-                    <YAxis unit={uptimeInMinutes ? ' min' : ' hrs'} />
+                    <YAxis unit={uptimeUnit.axis} />
                     <Tooltip
                       labelFormatter={(timestamp) => format(new Date(timestamp), 'PPpp')}
-                      formatter={(value) =>
-                        uptimeInMinutes
-                          ? [`${Number(value).toFixed(0)} minutes`, 'Uptime']
-                          : [`${Number(value).toFixed(1)} hours`, 'Uptime']
-                      }
+                      formatter={(value) => [
+                        `${Number(value).toFixed(uptimeUnit.decimals)} ${uptimeUnit.long}`,
+                        'Uptime',
+                      ]}
                     />
                     <Legend />
                     <Line
                       type="linear"
                       dataKey={(d) => {
                         const h = d.uptimeHours;
-                        return h == null ? null : uptimeInMinutes ? h * 60 : h;
+                        return h == null ? null : h * uptimeUnit.perHour;
                       }}
                       stroke="#6366f1"
-                      name={uptimeInMinutes ? 'Uptime (minutes)' : 'Uptime (hours)'}
+                      name={`Uptime (${uptimeUnit.long})`}
                       dot={false}
                     />
                   </LineChart>
