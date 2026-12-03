@@ -171,11 +171,7 @@ extern "C" bool verifyRollbackLater()
 #define TELEMETRY_BATCH_SCRATCH_FILE "/telemetry/batch.tmp" // JSON array staged for one api/Telemetry/Batch POST - see uploadPendingTelemetry(). Outside TELEMETRY_DIR so it's never mistaken for a pending record
 #define TELEMETRY_BATCH_RECORDS  50     // Records per api/Telemetry/Batch POST (~300 bytes each); the API takes up to 500
 #define LOG_UPLOAD_SCRATCH_FILE  "/logs/log_chunk.tmp"
-// Log uploads happen on a full sync only when one of these says so (see uploadPendingLogs()):
-// this long since the last one, this much waiting, support mode, a core dump just went up, or the
-// first sync since power-on. Otherwise the new lines wait for a later sync.
-#define LOG_UPLOAD_MIN_INTERVAL_S 3600
-#define LOG_UPLOAD_MIN_BYTES      (64 * 1024)    // Staging copy of the chunk currently being uploaded - see uploadPendingLogs()
+// Staging copy of the chunk currently being uploaded - see uploadPendingLogs()
 
 // A temporary local WiFi hotspot + status/photo web page - see runSetupApWindow() - so an
 // installer can confirm the camera's working right after power-on with zero cellular/internet
@@ -413,9 +409,6 @@ RTC_DATA_ATTR time_t lastCaptureSlotUtc = 0;
 // which just makes the first wake after check straight away.
 RTC_DATA_ATTR time_t lastConfigCheckUtc = 0;
 
-// When the log last went up - see LOG_UPLOAD_MIN_INTERVAL_S. RTC: 0 after power-on, so the first
-// sync after one always sends the log (usually the most interesting bit).
-RTC_DATA_ATTR time_t lastLogUploadUtc = 0;
 RTC_DATA_ATTR int gpsBackoffSkipsRemaining = 0;
 RTC_DATA_ATTR int gpsClockConsecutiveFailures = 0;
 RTC_DATA_ATTR int gpsClockBackoffSkipsRemaining = 0;
@@ -667,10 +660,6 @@ bool g_otaRebootPending = false;
 RTC_DATA_ATTR int otaConsecutiveFailures = 0;
 RTC_DATA_ATTR time_t otaRetryNotBeforeUtc = 0;
 void otaConfirmTrialIfPending();
-
-// Set when uploadPendingCoreDumps() gets one through this wake - see uploadPendingLogs(), which
-// always sends the log then, since it's the context for the crash.
-bool g_coreDumpUploadedThisWake = false;
 
 // Guards the file-write half of logLine()/logf() - false until setupSD() confirms the card is
 // mounted and LOG_DIR exists. Serial output happens either way, so nothing is lost before then.
@@ -3051,7 +3040,6 @@ void uploadPendingCoreDumps(const String &deviceId, DeviceConfig &config, bool u
 
         if (statusCode == 200) {
             SD.remove(filePath);
-            g_coreDumpUploadedThisWake = true;
             logf("Uploaded and deleted %s", filePath.c_str());
         } else {
             logf("Failed to upload %s (status %d), will retry next time", filePath.c_str(), statusCode);
@@ -3208,18 +3196,10 @@ void uploadPendingLogs(const String &deviceId, DeviceConfig &config, bool uplink
     size_t available = fileSize - state.offset;
     size_t toSend = available < maxChunkBytes ? available : maxChunkBytes;
 
-    // Throttle - see LOG_UPLOAD_MIN_INTERVAL_S. A short autoSyncPeriodS used to mean a log POST
-    // (and, before g_apiConn, its own TLS handshake) every sync for a few KB of new lines.
-    time_t nowUtc = time(nullptr);
-    bool logUploadDue = deviceConfig.supportMode || g_coreDumpUploadedThisWake
-                        || available >= LOG_UPLOAD_MIN_BYTES || lastLogUploadUtc == 0
-                        || nowUtc < lastLogUploadUtc || nowUtc - lastLogUploadUtc >= LOG_UPLOAD_MIN_INTERVAL_S;
-    if (toSend > 0 && !logUploadDue) {
-        logf("Log upload: %u bytes waiting, next upload in %ld s (or at %u bytes)", (unsigned)available,
-             (long)(LOG_UPLOAD_MIN_INTERVAL_S - (nowUtc - lastLogUploadUtc)), (unsigned)LOG_UPLOAD_MIN_BYTES);
-        toSend = 0;
-    }
-
+    // No throttle: the new log goes up on every full sync. There used to be one (hourly, or at
+    // 64KB) from when each POST paid its own TLS handshake, but with the shared g_apiConn a
+    // 6-minute sync's ~8KB of log costs well under a second on WiFi (a 68KB chunk took ~2 s on
+    // esp32 3, 2026-12-03) - and the server copy staying current is worth more than that.
     if (toSend > 0) {
         logf("Log upload: sending %u bytes of %s from offset %u (file %u bytes)", (unsigned)toSend,
              state.date.c_str(), (unsigned)state.offset, (unsigned)fileSize);
@@ -3274,7 +3254,6 @@ void uploadPendingLogs(const String &deviceId, DeviceConfig &config, bool uplink
                 if (statusCode == 200) {
                     state.offset += toSend;
                     writeLogUploadState(state);
-                    lastLogUploadUtc = time(nullptr);
                 } else {
                     logf("Log upload failed (status %d), will retry next time", statusCode);
                 }
@@ -5785,7 +5764,6 @@ void runWakeCycle()
 
     // The one close for the shared connection (see g_apiConn) - before the modem goes down.
     closeApiConnection(g_apiConn);
-    g_coreDumpUploadedThisWake = false;   // support mode re-runs this without a reboot
 
     // Unwedge the AT channel first (see modemRecoverAtChannel()) - otherwise a stalled upload's
     // pending send prompt swallows NETCLOSE and gprsDisconnect() burns its full 60s timeout.
