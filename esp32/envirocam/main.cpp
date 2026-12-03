@@ -538,6 +538,28 @@ bool g_modemPoweredOn = false;
 // with AT+CPOF (see modemPowerOff()).
 bool g_modemPowerOnAttempted = false;
 
+// The UART rate SerialAT is currently running at (see negotiateModemBaud()), and when it was last
+// switched - so modemDiagnoseSilence() can tell a modem that has reset back to its MODEM_BAUDRATE
+// boot default apart from one that's genuinely hung.
+uint32_t g_modemBaud = MODEM_BAUDRATE;
+uint32_t g_modemBaudSwitchedAtMs = 0;
+
+// modemDiagnoseSilence()'s reboot watch (and the probe it can trigger) costs 30-75 s, so it runs
+// at most once per wake cycle. Cleared in modemPowerOff() - support mode re-runs the cycle without
+// a reboot.
+bool g_modemRebootWatchDone = false;
+
+// Whether the modem's ATI (model, firmware revision, IMEI) has been logged since the last
+// power-on/reset - see logModemIdentityOnce(). RTC memory, so it's logged once per power cycle,
+// not every wake.
+RTC_DATA_ATTR bool g_modemIdentityLogged = false;
+
+// Whether modemRebootLoopProbe() has run since the last power-on/reset. A looping modem gives the
+// same answers every time and the probe costs up to ~1.5 min, so a board stuck in the loop pays it
+// once per power cycle rather than on every cellular retry. The 30 s reboot watch still runs once
+// per wake. RTC memory, like g_modemIdentityLogged.
+RTC_DATA_ATTR bool g_modemRebootProbeDone = false;
+
 // Defined further down (grouped with updateGeoLocationIfDue(), since they share the modem) but
 // referenced earlier by connectApiClient() / the upload functions / runWakeCycle().
 String effectiveApn(const DeviceConfig &config);
@@ -3542,6 +3564,8 @@ void negotiateModemBaud()
 
         if (modem.testAT(300)) {
             logf("Modem UART now running at %u baud", candidate);
+            g_modemBaud = candidate;
+            g_modemBaudSwitchedAtMs = millis();
             return;
         }
 
@@ -3550,7 +3574,220 @@ void negotiateModemBaud()
         modem.testAT(1000);   // re-sync past any bytes garbled by the failed switch before the next candidate (or returning)
     }
     logf("Modem UART staying at default %u baud - no faster rate held up", MODEM_BAUDRATE);
+    g_modemBaud = MODEM_BAUDRATE;
 }
+
+// Logs the modem's ATI reply once per power cycle. Added 2026-12-03 to compare boards: the same
+// SIM registers on esp32 3 at the house but esp32 2's modem reboot-loops, so the modem firmware
+// revision and IMEI (for asking the carrier whether it's blocked) are the obvious differences.
+void logModemIdentityOnce()
+{
+    if (g_modemIdentityLogged) {
+        return;
+    }
+    String info = modem.getModemInfo();
+    info.replace("\r", " ");
+    info.replace("\n", " ");
+    info.trim();
+    if (info.length() > 0) {
+        logf("Modem identity (ATI): %s", info.c_str());
+        g_modemIdentityLogged = true;
+    }
+}
+
+// ---- Reboot-loop diagnostics, ported 2026-12-03 from feature/esp32s3-cellular-troubleshooting
+// (8f26dec), where they confirmed the SIM7670G reboot loop on both units in Sept 2026: the modem
+// resets every ~2 s while its radio is on and it can hear cells, falling back to MODEM_BAUDRATE
+// each time. Without these the field log just shows a registration timeout with status=-1/CSQ=99.
+// The bench-only band-lock test and factory reset were left on that branch.
+
+// Reads whatever the modem sends for up to ms milliseconds, with CR/LF/non-printables escaped so
+// it fits on one log line. Capped - this is for spotting boot URCs (RDY, *ATREADY, +CPIN, SMS DONE,
+// PB DONE) or baud-mismatch garbage, not for capturing bulk data.
+String readModemRaw(uint32_t ms)
+{
+    String out;
+    uint32_t start = millis();
+    while (millis() - start < ms && out.length() < 240) {
+        while (SerialAT.available() && out.length() < 240) {
+            int c = SerialAT.read();
+            if (c == '\r') {
+                out += "\\r";
+            } else if (c == '\n') {
+                out += "\\n";
+            } else if (c >= 0x20 && c < 0x7F) {
+                out += (char)c;
+            } else {
+                char hex[5];
+                snprintf(hex, sizeof(hex), "\\x%02X", c);
+                out += hex;
+            }
+        }
+        delay(5);
+    }
+    return out;
+}
+
+// Logs every answering/silent transition the modem makes over durationMs. A modem stuck in a
+// reboot loop shows up as a regular silent -> answering cycle (with boot URCs in between); a
+// healthy one stays answering throughout.
+int modemWatchForReboots(uint32_t durationMs)
+{
+    logf("Watching modem for %lus for reboot cycling...", (unsigned long)(durationMs / 1000));
+    uint32_t start = millis();
+    bool lastUp = true;
+    int transitions = 0;
+    while (millis() - start < durationMs) {
+        String raw = readModemRaw(lastUp ? 100 : 500);
+        if (raw.length()) {
+            logf("  +%lums modem sent: %s", (unsigned long)(millis() - start), raw.c_str());
+        }
+        bool up = modem.testAT(300);
+        if (up != lastUp) {
+            logf("  +%lums modem %s", (unsigned long)(millis() - start), up ? "answering AT again" : "went silent");
+            lastUp = up;
+            ++transitions;
+        }
+    }
+    logf("Reboot watch done: %d answering/silent transitions in %lus, modem %s at the end",
+         transitions, (unsigned long)(durationMs / 1000), lastUp ? "answering" : "silent");
+    return transitions;
+}
+
+// Sends a raw AT command and returns the modem's reply, escaped. Retried a few times because a
+// reboot-looping modem is only up for ~1.5s at a time (2026-09-24 unit 1 log).
+String modemQueryRaw(const char *cmd, uint32_t waitMs = 800)
+{
+    for (int i = 0; i < 4; ++i) {
+        readModemRaw(20);
+        SerialAT.print(cmd);
+        SerialAT.print("\r\n");
+        String r = readModemRaw(waitMs);
+        if (r.indexOf("OK") >= 0 || r.indexOf("ERROR") >= 0) {
+            return r;
+        }
+        delay(300);
+    }
+    return "(no response)";
+}
+
+// Counts modem boots (QCRDY URCs - the SIM7670G prints one at the end of every boot) over
+// durationMs without sending anything, unless holdRadioOff: then AT+CFUN=4 (RF off) is re-sent
+// straight after every boot, since it doesn't survive a reset.
+int modemCountBoots(uint32_t durationMs, bool holdRadioOff)
+{
+    const char *marker = "QCRDY";
+    size_t matched = 0;
+    int boots = 0;
+    if (holdRadioOff) {
+        SerialAT.print("AT+CFUN=4\r\n");
+    }
+    uint32_t start = millis();
+    while (millis() - start < durationMs) {
+        while (SerialAT.available()) {
+            char c = (char)SerialAT.read();
+            matched = (c == marker[matched]) ? matched + 1 : (c == marker[0] ? 1 : 0);
+            if (marker[matched] == '\0') {
+                ++boots;
+                matched = 0;
+                if (holdRadioOff) {
+                    delay(50);
+                    SerialAT.print("AT+CFUN=4\r\n");
+                }
+            }
+        }
+        delay(5);
+    }
+    return boots;
+}
+
+// Run once a reboot loop has been seen. Separates the likely causes:
+//  - supply: the modem's own view of VBAT (AT+CBC) sagging - brownout during RF bursts
+//  - RF/network-attach phase: boots stop (or slow sharply) with the radio held off (AT+CFUN=4)
+//  - baseband/firmware/stored settings: boots continue at the same rate with the radio off
+// Also dumps the settings this firmware writes that could persist in modem NV (network mode,
+// GNSS enable GPIO direction/level, fixed baud, stored PDP contexts) plus the firmware revision,
+// and the operator/serving cell/band it's on - the loop reproduced on a second unit with a
+// different SIM (2026-09-24), so what network it's attaching to matters.
+void modemRebootLoopProbe()
+{
+    logLine("Reboot loop probe: modem-side supply, temperature and stored settings...");
+    const char *queries[] = {"AT+CBC", "AT+CPMUTEMP", "AT+SIMCOMATI", "AT+CNMP?", "AT+IPREX?",
+                             "AT+CGNSSPWR?", "AT+CGDRT?", "AT+CFUN?", "AT+CGDCONT?", "AT+COPS?",
+                             "AT+CPSI?", "AT+CNBP?", "AT+CEREG?", "AT+CEER", "AT+CBC"};
+    for (const char *q : queries) {
+        logf("  %s -> %s", q, modemQueryRaw(q).c_str());
+    }
+
+    int baseline = modemCountBoots(20000, false);
+    logf("Reboot loop probe: %d boots in 20s, radio left as-is", baseline);
+    int radioOff = modemCountBoots(20000, true);
+    logf("Reboot loop probe: %d boots in 20s with radio held off (AT+CFUN=4)", radioOff);
+    logf("  AT+CBC (after radio-off run) -> %s", modemQueryRaw("AT+CBC").c_str());
+    if (baseline >= 3 && radioOff <= baseline / 3) {
+        logLine("Reboot loop probe: boots largely STOP with RF off - points at the RF/attach phase (supply sag under TX, or network stack)");
+    } else if (baseline >= 3) {
+        logLine("Reboot loop probe: boots CONTINUE with RF off - points at baseband/firmware/stored config, not RF current draw");
+    } else {
+        logLine("Reboot loop probe: loop not active during baseline window - inconclusive");
+    }
+    modemQueryRaw("AT+CFUN=1");
+}
+
+// Called when the modem has stopped responding mid-cycle. Diagnoses the failure pattern seen from
+// 2026-09-23 23:47 on unit 1: the modem answers AT at MODEM_BAUDRATE every wake and accepts the
+// AT+IPR switch, then every later command fails - consistent with it resetting (back to its
+// MODEM_BAUDRATE boot default, since AT+IPR isn't persistent) shortly after the switch. Logs any
+// raw bytes waiting, then retries at MODEM_BAUDRATE. If it answers there, it has reset since the
+// baud switch: SerialAT stays at MODEM_BAUDRATE so the rest of the cycle can still reach it, and
+// (once per cycle) modemWatchForReboots() logs whether it's cycling. Returns true if the modem is
+// answering AT when it returns.
+bool modemDiagnoseSilence(const char *context)
+{
+    String raw = readModemRaw(200);
+    if (raw.length()) {
+        logf("[%s] modem sent at %u baud: %s", context, g_modemBaud, raw.c_str());
+    }
+    if (modem.testAT(500)) {
+        logf("[%s] modem still answering AT at %u baud - not a baud/reset problem", context, g_modemBaud);
+        return true;
+    }
+    if (g_modemBaud == MODEM_BAUDRATE) {
+        logf("[%s] modem silent at default %u baud (no baud switch this cycle to blame)", context, MODEM_BAUDRATE);
+        return false;
+    }
+
+    uint32_t sinceSwitchS = (millis() - g_modemBaudSwitchedAtMs) / 1000;
+    SerialAT.updateBaudRate(MODEM_BAUDRATE);
+    raw = readModemRaw(300);
+    if (raw.length()) {
+        logf("[%s] modem sent at %u baud: %s", context, MODEM_BAUDRATE, raw.c_str());
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (modem.testAT(500)) {
+            logf("[%s] modem silent at %u but answers at default %u baud - it has RESET since the "
+                 "baud switch %lus ago", context, g_modemBaud, MODEM_BAUDRATE, (unsigned long)sinceSwitchS);
+            g_modemBaud = MODEM_BAUDRATE;
+            if (!g_modemRebootWatchDone) {
+                g_modemRebootWatchDone = true;
+                if (modemWatchForReboots(30000) >= 6) {
+                    if (!g_modemRebootProbeDone) {
+                        g_modemRebootProbeDone = true;
+                        modemRebootLoopProbe();
+                    } else {
+                        logLine("Reboot loop still present - probe already ran this power cycle, skipping it");
+                    }
+                }
+            }
+            return modem.testAT(500);
+        }
+    }
+    logf("[%s] modem silent at both %u and default %u baud (%lus after baud switch)",
+         context, g_modemBaud, MODEM_BAUDRATE, (unsigned long)sinceSwitchS);
+    SerialAT.updateBaudRate(g_modemBaud);
+    return false;
+}
+
 
 // Looks for a modem that is ALREADY running - one an earlier boot powered on and never got to power
 // off, because the ESP32 reset partway through the cycle (crash, reset button, or power lost to
@@ -3610,6 +3847,7 @@ bool modemPowerOn()
         logf("Modem was already running (left on by an earlier boot) at %u baud - reusing it", runningAt);
         g_modemPowerOnAttempted = true;
         negotiateModemBaud();
+        logModemIdentityOnce();
         g_modemPoweredOn = true;
         return true;
     }
@@ -3645,6 +3883,7 @@ bool modemPowerOn()
     }
 
     negotiateModemBaud();
+    logModemIdentityOnce();
 
     g_modemPoweredOn = true;
     return true;
@@ -3674,7 +3913,7 @@ bool modemRecoverAtChannel()
         }
     }
     logLine("Modem not answering AT even after aborting any pending send prompt");
-    return false;
+    return modemDiagnoseSilence("teardown");
 }
 
 // Shuts the GNSS engine down cleanly. Deliberately not modem.disableGPS(): TinyGsm's version drops
@@ -3774,6 +4013,8 @@ void modemPowerOff()
 
     g_modemPoweredOn = false;
     g_modemPowerOnAttempted = false;
+    g_modemBaud = MODEM_BAUDRATE;
+    g_modemRebootWatchDone = false;
 }
 
 // After any reset other than a deep-sleep wake, turns off a modem an earlier boot left running
@@ -3880,6 +4121,7 @@ bool cellularConnectAttempt(const DeviceConfig &config)
 
     logLine("Waiting for LTE network registration...");
     if (!modem.waitForNetwork(CELLULAR_NET_TIMEOUT_MS)) {
+        modemDiagnoseSilence("LTE registration timeout");
         // getRegistrationStatus()/getSignalQuality() are also just AT queries, so they're safe to
         // ask even though attach failed - this is the only place that logs *why* it failed (vs.
         // just "it did"), which matters for telling a real signal blackout (REG_SEARCHING, low
@@ -4291,6 +4533,7 @@ void updateGeoLocationIfDue(DeviceConfig &config)
         }
     } else {
         logLine("Failed to enable GPS - giving up on this cycle's GPS fix");
+        modemDiagnoseSilence("GPS enable");
     }
 
     if (haveFix) {
@@ -4310,6 +4553,7 @@ void updateGeoLocationIfDue(DeviceConfig &config)
     } else {
         if (gpsEnabled) {
             logLine("No GPS fix within timeout - keeping last known location");
+            modemDiagnoseSilence("GPS no fix");
         }
         recordGpsFailure();
     }
@@ -4386,6 +4630,7 @@ bool gpsSyncTime(DeviceConfig &config)
             modemGpsOff();
         } else {
             logLine("Failed to enable GPS for clock sync");
+            modemDiagnoseSilence("GPS clock enable");
         }
     }
 
