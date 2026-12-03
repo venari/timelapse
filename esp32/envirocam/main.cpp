@@ -119,6 +119,7 @@ extern "C" bool verifyRollbackLater()
 #endif
 #define NTP_SERVER              "pool.ntp.org"
 #define NTP_SYNC_TIMEOUT_MS      5000       // How long connectWiFiAndSyncTime() waits for SNTP to answer
+#define NTP_RESYNC_INTERVAL_S    3600       // Skip NTP on a wake whose clock was set from outside less than this long ago
 #define GMT_OFFSET_SEC           0          // Adjust for local timezone
 #define DAY_LIGHT_OFFSET_SEC     0          // Adjust for daylight saving
 
@@ -1632,6 +1633,22 @@ bool connectWiFiAndSyncTime()
         }
     }
 
+    // NTP costs 2-4 s per wake (esp32 2/3 config checks, 2026-12-03) - up to a third of a WiFi
+    // config-check wake at one a minute - while the clock only drifts ~0.2-0.3 s a minute
+    // (see the "Clock drift" lines), so a clock set from any outside source within the last
+    // NTP_RESYNC_INTERVAL_S is kept as-is. Only when it was already plausible at wake start: an
+    // unsynced clock (first boot, post-flash) always syncs. GMT_OFFSET_SEC is 0, so skipping
+    // configTime() doesn't leave the wrong timezone behind.
+    if (wakeClockWasSet && lastClockSetRealMs > 0) {
+        struct timeval nowTv;
+        gettimeofday(&nowTv, nullptr);
+        int64_t sinceSetS = ((int64_t)nowTv.tv_sec * 1000 + nowTv.tv_usec / 1000 - lastClockSetRealMs) / 1000;
+        if (sinceSetS >= 0 && sinceSetS < NTP_RESYNC_INTERVAL_S) {
+            logf("Clock set %lld min ago - skipping NTP this wake", (long long)(sinceSetS / 60));
+            return true;
+        }
+    }
+
     // Waits on SNTP's own status rather than getLocalTime(), which returns as soon as the clock
     // merely looks plausible - with a clock that was already set, that was immediately, with the
     // stale time, and SNTP's answer only landed some time after. Reset first so a COMPLETED left
@@ -2115,11 +2132,18 @@ String fieldsToJson(const std::vector<HttpFormField> &fields)
 // conn.gsmClientInited). Calling stop() on a never-inited gsmClient (e.g. every wake that only ever
 // used WiFi) crashes with a LoadProhibited panic inside TinyGsmModem::streamClear(). Discovered
 // 2026-09-09 from a field coredump backtrace ending in uploadPendingTelemetry() -> gsmClient.stop().
+//
+// gsmClient is also only stopped when conn is open: stopping an already-closed modem TLS session
+// isn't free - TinyGsm sends AT+CCHCLOSE/AT+CCHSTOP regardless and sits out their reply timeouts,
+// 5.0 s. That was most of the teardown on every cellular config-check wake (esp32 3, 2026-12-03),
+// which closes once after the GET and again at the end of runWakeCycle(). A connect that failed
+// partway leaves isOpen false, but gsmClient.connect() stops the socket itself first, and AT+CPOF
+// at teardown drops everything anyway.
 void closeApiConnection(ApiConnection &conn)
 {
     conn.secureClient.stop();
     conn.plainClient.stop();
-    if (conn.gsmClientInited) {
+    if (conn.gsmClientInited && conn.isOpen) {
         conn.gsmClient.stop();
     }
     conn.isOpen = false;
@@ -3585,6 +3609,24 @@ void negotiateModemBaud()
 // Logs the modem's ATI reply once per power cycle. Added 2026-12-03 to compare boards: the same
 // SIM registers on esp32 3 at the house but esp32 2's modem reboot-loops, so the modem firmware
 // revision and IMEI (for asking the carrier whether it's blocked) are the obvious differences.
+// The modem's own reading of its supply (AT+CBC), in mV, or -1 if it didn't answer. Added
+// 2026-12-04: esp32 2's reboot loop stops with the radio off and its modem read 3.66-3.68 V
+// while the battery read ~4.05 V - this gives esp32 3 (which registers fine) a comparison.
+int modemSupplyMv()
+{
+    modem.sendAT(GF("+CBC"));
+    String res;
+    if (modem.waitResponse(1000L, res) != 1) {
+        return -1;
+    }
+    int at = res.indexOf("+CBC:");
+    if (at < 0) {
+        return -1;
+    }
+    float volts = res.substring(at + 5).toFloat();
+    return volts > 0 ? (int)(volts * 1000 + 0.5f) : -1;
+}
+
 void logModemIdentityOnce()
 {
     if (g_modemIdentityLogged) {
@@ -3603,7 +3645,7 @@ void logModemIdentityOnce()
     info.replace("\n", " ");
     info.trim();
     if (info.indexOf("IMEI") >= 0) {
-        logf("Modem identity (ATI): %s", info.c_str());
+        logf("Modem identity (ATI): %s - modem supply %d mV", info.c_str(), modemSupplyMv());
         g_modemIdentityLogged = true;
     } else {
         logf("Modem identity (ATI): unexpected reply, will retry next power-on: %s", info.c_str());
@@ -4153,7 +4195,9 @@ bool cellularConnectAttempt(const DeviceConfig &config)
              (int)modem.getRegistrationStatus(), modem.getSignalQuality());
         return false;
     }
-    logf("LTE registered, signal quality (CSQ): %d", modem.getSignalQuality());
+    // Supply read here too: the radio is on and has just transmitted, which is when esp32 2's
+    // modem reboots (see modemSupplyMv()).
+    logf("LTE registered, signal quality (CSQ): %d, modem supply %d mV", modem.getSignalQuality(), modemSupplyMv());
 
     String apn = effectiveApn(config);
     logf("Connecting GPRS/PDP context, APN: %s", apn.c_str());
