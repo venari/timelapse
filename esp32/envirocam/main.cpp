@@ -180,9 +180,9 @@ extern "C" bool verifyRollbackLater()
 // A temporary local WiFi hotspot + status/photo web page - see runSetupApWindow() - so an
 // installer can confirm the camera's working right after power-on with zero cellular/internet
 // WiFi needed, which is the point: this is for exactly the low/no-connectivity sites where
-// DeviceConfig::supportMode (API-driven, needs a working uplink) can't help. bootCount is RTC
-// memory - survives a deep-sleep wake but not a real power cycle - so this only ever runs across
-// a fresh install's first few boots, never costing battery on a camera that's already deployed.
+// DeviceConfig::supportMode (API-driven, needs a working uplink) can't help. It only runs across
+// the first few boots after a deliberate reset (battery connected, reset button, USB flash) - see
+// setupApWindowsLeft / armSetupApWindows() - never costing battery on a camera that's deployed.
 //
 // bootCount alone isn't enough to gate this, though: a panic reset can wipe RTC memory back
 // toward 0 (see resetReasonName()'s comment), and this window has a field-confirmed crash of its
@@ -193,6 +193,10 @@ extern "C" bool verifyRollbackLater()
 // plain SD file survives that reset. It counts windows that were started but never finished (i.e.
 // crashed): bumped before each window opens, zeroed once one closes cleanly, so after
 // SETUP_AP_MAX_BOOT_COUNT crashed windows in a row the window stops opening.
+//
+// Since 2026-12-03 the windows only open after a deliberate reset at all (see
+// setupApWindowsLeft), never after a PANIC/WDT reset, so that crash loop can't start any more -
+// this file is now a second line of defence.
 //
 // It used to count every window ever opened, and was never zeroed except by the API flag (see
 // DeviceConfig::resetSetupApAttempts) - so once a card had seen 3 windows, the AP never came back,
@@ -207,7 +211,8 @@ extern "C" bool verifyRollbackLater()
                                         // next boot's setup window is available right away rather
                                         // than waiting out a full interval on top of the one that
                                         // just ran for minutes on its own
-#define SETUP_AP_WINDOW_MS       (3UL * 60 * 1000)   // How long the hotspot stays up before continuing on to deep sleep
+#define SETUP_AP_WINDOW_MS       (10UL * 60 * 1000)  // How long the hotspot stays up before continuing on to deep sleep
+                                                      // (the installer can close it sooner - "/close")
 #define SETUP_AP_STREAM_FRAMESIZE       FRAMESIZE_SVGA  // Much lighter than the QSXGA capture - plenty to check framing/focus
 #define SETUP_AP_STREAM_FRAME_INTERVAL_MS (300UL)      // Gap the page leaves between "/frame" requests - keeps the softAP link comfortable
 #define SETUP_AP_SSID_PREFIX     "EnviroCam-"
@@ -361,6 +366,9 @@ extern "C" bool verifyRollbackLater()
 static const uint32_t MODEM_FAST_BAUDRATES[] = {460800, 230400};
 
 RTC_DATA_ATTR int bootCount = 0;
+// Setup-AP windows still to open in this power cycle - see armSetupApWindows(). RTC memory, so it
+// survives deep sleep but is re-initialised (to 0) by any other reset.
+RTC_DATA_ATTR uint8_t setupApWindowsLeft = 0;
 
 // See CLOCK_SESSION_FILE - set by updateClockSession() at the top of every runWakeCycle(), only
 // meaningful while the clock is unsynced (it picks the UNSYNCED_CAMERA_DIR subdirectory).
@@ -1033,6 +1041,7 @@ bool initCamera(bool nightLongExposure);
 bool wantNightLongExposure();
 void setupCameraNightExposure(sensor_t *s);
 void maybeRunSetupApWindow();
+void armSetupApWindows();
 
 // Set by sanitizeClockAtBoot() - the raw clock was discarded this boot, so whatever clock session
 // came before can't be continued (see updateClockSession()).
@@ -4446,7 +4455,8 @@ void setup()
 
     // See setupApEligibleThisBoot / maybeRunSetupApWindow() - the window itself now opens near
     // the top of runWakeCycle(), ahead of this boot's sync attempts.
-    setupApEligibleThisBoot = bootCount <= SETUP_AP_MAX_BOOT_COUNT;
+    armSetupApWindows();
+    setupApEligibleThisBoot = setupApWindowsLeft > 0;
 
     runWakeCycle();
 
@@ -4459,6 +4469,44 @@ void setup()
         logLine("Setup AP attempt budget reset via API flag");
         deviceConfig.resetSetupApAttempts = false;
         writeDeviceConfig(deviceConfig);
+    }
+}
+
+// Decides, once per boot, whether this power cycle gets setup-AP windows. A deliberate reset -
+// battery connected, the reset button, a USB flash - arms SETUP_AP_MAX_BOOT_COUNT of them (one per
+// boot, across the next few deep-sleep wakes). Deep-sleep wakes keep whatever is left. Anything
+// else (a crash, watchdog, brownout, or the esp_restart() after an OTA update) gets none: nobody
+// is standing there, and the boards are out in the field.
+//
+// Kept in RTC memory rather than worked out from the clock (e.g. "installer closed it at T"): on a
+// new install the clock is often not set yet - setting it is one of the things the page is for -
+// and RTC memory is scoped to exactly the right thing, this power cycle. The "/close" button on the
+// page zeroes it, so an installer who's finished doesn't sit through the remaining windows, and the
+// next power cycle arms them again as normal.
+//
+// Reset reasons are matched by exclusion so an unrecognised one (e.g. a USB-JTAG chip reset after
+// flashing, which this IDF version may report as UNKNOWN) still counts as deliberate.
+void armSetupApWindows()
+{
+    esp_reset_reason_t reason = esp_reset_reason();
+    switch (reason) {
+    case ESP_RST_DEEPSLEEP:
+        return;
+    case ESP_RST_SW:
+    case ESP_RST_PANIC:
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+    case ESP_RST_BROWNOUT:
+        if (setupApWindowsLeft > 0) {
+            setupApWindowsLeft = 0;
+        }
+        return;
+    default:
+        setupApWindowsLeft = SETUP_AP_MAX_BOOT_COUNT;
+        logf("Deliberate reset (%s) - setup AP window opens on the next %d boots (or until closed from its page)",
+             resetReasonName(reason), SETUP_AP_MAX_BOOT_COUNT);
+        return;
     }
 }
 
@@ -4491,6 +4539,11 @@ void maybeRunSetupApWindow()
         return;
     }
     setupApEligibleThisBoot = false;
+    // Used up whether or not it opens (e.g. skipped for crashing below) - loop()'s short sleep
+    // between setup boots stops once this reaches 0. "/close" zeroes it.
+    if (setupApWindowsLeft > 0) {
+        setupApWindowsLeft--;
+    }
 
     int attempts = readSetupApAttempts();
     esp_reset_reason_t resetReason = esp_reset_reason();
@@ -5799,6 +5852,15 @@ String buildStatusHtml(uint32_t windowRemainingS)
     html += "<script>var t=" + String(windowRemainingS) + ";setInterval(function(){"
             "t=Math.max(0,t-1);document.getElementById('countdown').textContent=t;"
             "},1000);</script>";
+    // See the "/close" handler.
+    html += "<p>" + (setupApWindowsLeft > 0
+                ? "It opens again on the next " + String(setupApWindowsLeft) + " wake(s) unless you close it now."
+                : String("This is the last setup window until the camera is next powered on or reset.")) + "<br>";
+    html += "<button id=\"closeSetup\" style=\"font-size:1em\">Finished - close setup</button>";
+    html += " <span id=\"closeResult\"></span></p>";
+    html += "<script>document.getElementById('closeSetup').onclick=function(){"
+            "if(!confirm('Close the setup hotspot? It will not come back until the camera is powered off and on (or reset).'))return;"
+            "post('/close',null,'closeResult');};</script>";
 
     // Lets the installer set the clock from their phone (see the "/settime" handler in
     // runSetupApWindow()) - the only way to get a real time onto a unit with no WiFi/LTE/GPS
@@ -6327,6 +6389,15 @@ void runSetupApWindow()
                     ", cellular " + (deviceConfig.cellularEnabled ? "on" : "off") +
                     (anyOn ? "" : ". WARNING: no uplink - this camera will not connect."));
     });
+    // See buildStatusHtml()'s "Finished" button: ends this window now and cancels the rest of
+    // this power cycle's windows (see armSetupApWindows()). This boot carries on to its sync.
+    bool closeRequested = false;
+    server.on("/close", HTTP_POST, [&server, &closeRequested]() {
+        closeRequested = true;
+        setupApWindowsLeft = 0;
+        logLine("Setup AP closed from its page - no more setup windows until the next power cycle");
+        server.send(200, "text/plain", "Closed. The hotspot turns off in a moment, and the camera carries on normally.");
+    });
     server.on("/frame", HTTP_GET, [&server]() {
         // One JPEG straight off the camera per request, never touching SD - see buildStatusHtml()'s
         // live view for why this isn't a continuous stream any more.
@@ -6345,6 +6416,10 @@ void runSetupApWindow()
 
     while (millis() - start < SETUP_AP_WINDOW_MS) {
         server.handleClient();
+        if (closeRequested) {
+            delay(500);   // let the reply reach the phone before the AP goes
+            break;
+        }
         if (WiFi.scanComplete() >= 0) {
             int found = WiFi.scanComplete();
             setupScanCollect(found, false);
@@ -6490,7 +6565,7 @@ void loop()
     // Still inside the setup window's boot budget (see SETUP_AP_MAX_BOOT_COUNT) - runSetupApWindow()
     // just ran for minutes on its own, so skip the normal wait on top of that and make the next
     // boot (and its own setup window, while the budget lasts) available almost immediately instead.
-    uint32_t sleepSeconds = (bootCount <= SETUP_AP_MAX_BOOT_COUNT) ? SETUP_AP_NEXT_BOOT_DELAY_S : computeSleepSeconds(deviceConfig);
+    uint32_t sleepSeconds = (setupApWindowsLeft > 0) ? SETUP_AP_NEXT_BOOT_DELAY_S : computeSleepSeconds(deviceConfig);
     // Shutdown record - the last thing before deep sleep, after the camera, WiFi and modem are all
     // off, so voltage_mv is the resting battery and uptimeSeconds is this whole wake's awake time
     // (setup window, sync, capture, uploads, teardown). With sleepSeconds alongside, each wake's

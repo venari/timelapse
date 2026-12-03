@@ -17,7 +17,7 @@ Copy your phone's position from the website first, then paste it into the camera
 1. **Open the locate page before joining the camera.** While your phone still has internet, open **https://timelapse-dev.azurewebsites.net/locate** in Safari or Chrome and allow location access. (The camera's setup page shows this address for whichever server the camera uses.)
 2. **Stand at the camera and wait for a good fix.** The page shows the coordinates and an accuracy figure. Wait until it reads about **±10 m** or better and turns green; this usually takes under a minute outdoors.
 3. **Tap Copy.** The coordinates are now on your clipboard.
-4. **Power the camera on and join its network.** Join **EnviroCam-** followed by its serial number (password **envirocam**), then open **http://192.168.4.1**. The setup page is open for 3 minutes.
+4. **Power the camera on and join its network.** Join **EnviroCam-** followed by its serial number (password **envirocam**), then open **http://192.168.4.1**. The setup page is open for 10 minutes.
 5. **Paste and save.** In the **Camera location** section, paste into the coordinates box and tap **Save pasted location**. You should see “Location saved: …”. If a location was already saved, confirm you want to replace it.
 
 No internet on site? Open your maps app, drop a pin where the camera is, copy the pin's coordinates and paste them in step 5. The box accepts latitude then longitude, separated by a comma or a space, for example **-41.2865, 174.7762**.
@@ -61,4 +61,4 @@ Most problems come from opening the locate page too late, or from coordinates in
 - **Accuracy.** About ±10 m from a phone is plenty for sunrise and sunset and for the map. Heading and pitch matter more for showing what the camera sees.
 - **Camera GPS.** Cameras with a GPS module can also find their own position. This is off by default because it uses battery; turn it on with **Geo Interval (s)** on the website's edit page, for example 86400 for once a day.
 - **Moving a camera.** Repeat the steps at the new spot, then save on the website with **New Location** turned on, so the old position stays in the history.
-- **Setup window.** The setup network stays open for 3 minutes on each of the first three wakes after a power-on. Power the camera off and on to reopen it.
+- **Setup window.** The setup network stays open for 10 minutes on each of the first three wakes after a power-on. When you have finished, tap **Finished - close setup** on the page so it doesn't reopen. Power the camera off and on to reopen it.

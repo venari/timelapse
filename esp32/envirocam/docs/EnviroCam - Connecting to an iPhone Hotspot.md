@@ -16,7 +16,7 @@ Your hotspot's name is your iPhone's name, set in **Settings → General → Abo
 
 ## Steps
 
-The camera's setup page is open for 3 minutes after each power-on. Have the hotspot password ready before you start.
+The camera's setup page is open for 10 minutes after each power-on. Have the hotspot password ready before you start.
 
 1. **Power the camera on** (connect the battery, or press reset). It immediately opens its own setup network and scans for nearby networks, so your hotspot must already be on.
 2. **Join the camera's network.** On the iPhone, go to **Settings → Wi-Fi** and join **EnviroCam-** followed by the camera's serial number (for example EnviroCam-A1B2C3D4E5F6). The password is **envirocam**. If the iPhone says “No Internet Connection”, stay connected anyway. Your hotspot switches itself off while you are joined; that is expected.
@@ -43,7 +43,7 @@ Most failures come down to the hotspot not being visible, or the password being 
 | --- | --- | --- |
 | Your hotspot is not in the Find networks list | The hotspot was off when the camera powered on, or Maximize Compatibility is off | Turn both on, power the camera off and on, and start again from step 1 |
 | The camera never appears as connected on the hotspot | Wrong or missing password, or the iPhone stopped showing the hotspot when the window closed | Re-enter the password, and keep the Personal Hotspot screen open when the window closes |
-| No EnviroCam- network to join | The 3-minute setup window has closed | Power the camera off and on to reopen it |
+| No EnviroCam- network to join | The setup window has closed | Power the camera off and on to reopen it |
 | The setup page will not load | The iPhone has switched back to mobile data or another network | Check you're still joined to the EnviroCam- network, and type http:// (not https://) |
 | The network name on the setup page shows odd characters, such as “Alexâ€™s iPhone” | Older camera firmware | Don't press Save WiFi on that page; ask for the camera's firmware to be updated |
 | It worked, then stopped uploading | The hotspot was turned off or the phone went out of range; iOS also turns the hotspot off when nothing has been connected for a while | Turn the hotspot back on and keep the camera in range. The camera keeps trying at each sync, and uses cellular (if fitted) in the meantime |
@@ -52,7 +52,7 @@ For technicians: the camera's log records why each failed attempt failed. “NO\
 
 ## Good to know
 
-- **Setup window timing.** After a power-on, the setup network opens for 3 minutes on each of the camera's first three wakes, about 9 minutes in all. After that the camera carries on normally until it is next powered off and on.
+- **Setup window timing.** After a power-on, the setup network opens for 10 minutes on each of the camera's first three wakes, about 30 minutes in all. Tap **Finished - close setup** on the page to end it early; it then stays closed until the camera is next powered off and on. A crash or a firmware update does not reopen it.
 - **Changing it later from the website.** The camera's edit page has a **Network** section with the same settings. A change saved there reaches the camera the next time it connects. A change made on the camera's own setup page always replaces what is on the website.
 - **Photos are never lost.** If the camera can't connect, it keeps taking photos and stores them, then uploads the backlog once it connects.
 - **Cellular fallback.** On cameras with a SIM, cellular is used whenever WiFi fails. Without cellular, a wrong password means nothing uploads until someone fixes it on the setup page.
