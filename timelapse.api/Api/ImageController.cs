@@ -64,6 +64,12 @@ namespace timelapse.api{
             // _logger.LogInformation("Add Image");
             _appDbContext.Images.Add(image);
             DeviceContactHelper.Record(device);
+            if(model.AdhocRequestId.HasValue && device.AdhocCaptureRequestedAt != null
+                    && model.AdhocRequestId.Value == device.AdhocCaptureRequestId){
+                _logger.LogInformation($"Device {device.Id} fulfilled ad-hoc capture request {device.AdhocCaptureRequestId}, " +
+                                       $"requested {device.AdhocCaptureRequestedAt:u}");
+                device.AdhocCaptureRequestedAt = null;
+            }
             _appDbContext.SaveChanges();
             return image;
         }

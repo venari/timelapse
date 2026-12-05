@@ -6,6 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ImageTimeline } from '@/components/ImageTimeline';
+import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
+import { SetupApButton } from '@/components/SetupApButton';
 import { Play, Pause, Loader2, ChevronLeft, ChevronRight, Flag } from 'lucide-react';
 import { format, subHours, subDays } from 'date-fns';
 import { getImageUrl } from '@/lib/imageUtils';
@@ -263,11 +265,23 @@ export function ImageView() {
 
   return (
     <div className="container mx-auto py-8 px-4">
-      <div className="mb-6">
-        <h1 className="text-4xl font-bold mb-2">
-          {device?.name || 'Loading...'}
-        </h1>
-        <p className="text-muted-foreground">Envirocam Image Viewer</p>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-4xl font-bold mb-2">
+            {device?.name || 'Loading...'}
+          </h1>
+          <p className="text-muted-foreground">Envirocam Image Viewer</p>
+        </div>
+        {device && (
+          <div className="flex flex-col items-end gap-2">
+            <AdhocCaptureButton
+              deviceId={device.id}
+              requestedAt={device.adhocCaptureRequestedAt}
+              deliveredAt={device.adhocCaptureDeliveredAt}
+            />
+            <SetupApButton device={device} />
+          </div>
+        )}
       </div>
 
       <Card>

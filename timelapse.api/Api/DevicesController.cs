@@ -65,6 +65,14 @@ namespace timelapse.api{
                 d.Service,
                 d.WideAngle,
                 d.LastSeenAt,
+                d.AdhocCaptureRequestId,
+                d.AdhocCaptureRequestedAt,
+                d.AdhocCaptureDeliveredAt,
+                d.SetupApRequestId,
+                d.SetupApRequestedAt,
+                d.SetupApDeliveredAt,
+                d.SetupApLastResult,
+                d.SetupApLastResultAt,
                 LatestTelemetry = latestTelemetries.ContainsKey(d.Id) ? latestTelemetries[d.Id] : null,
                 LatestImage = latestImages.ContainsKey(d.Id) ? latestImages[d.Id] : null,
                 DeviceLocations = new List<DeviceLocation>()
@@ -144,6 +152,14 @@ namespace timelapse.api{
                 device.FirmwareUpdateStatus,
                 device.FirmwareUpdateStatusAt,
                 device.LastSeenAt,
+                device.AdhocCaptureRequestId,
+                device.AdhocCaptureRequestedAt,
+                device.AdhocCaptureDeliveredAt,
+                device.SetupApRequestId,
+                device.SetupApRequestedAt,
+                device.SetupApDeliveredAt,
+                device.SetupApLastResult,
+                device.SetupApLastResultAt,
                 LatestTelemetry = latestTelemetry,
                 LatestImage = latestImage,
                 DeviceLocations = deviceLocations
@@ -196,14 +212,93 @@ namespace timelapse.api{
             return GetDevice(id);
         }
 
+        // Ad-hoc capture - see Device.AdhocCaptureRequestId. POST asks the board for one photo plus
+        // a telemetry upload at its next config check (or sync); asking again while one is still
+        // outstanding just replaces it. DELETE withdraws an outstanding request.
+        [HttpPost("{id}/AdhocCapture")]
+        public ActionResult<object> RequestAdhocCapture(int id){
+            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            device.AdhocCaptureRequestId++;
+            device.AdhocCaptureRequestedAt = DateTime.UtcNow;
+            device.AdhocCaptureDeliveredAt = null;
+            _appDbContext.SaveChanges();
+            _logger.LogInformation($"Ad-hoc capture request {device.AdhocCaptureRequestId} for device {id}");
+            return AdhocCaptureResult(device);
+        }
+
+        [HttpDelete("{id}/AdhocCapture")]
+        public ActionResult<object> CancelAdhocCapture(int id){
+            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            if(device.AdhocCaptureRequestedAt != null){
+                device.AdhocCaptureRequestedAt = null;
+                _appDbContext.SaveChanges();
+                _logger.LogInformation($"Ad-hoc capture request {device.AdhocCaptureRequestId} for device {id} cancelled");
+            }
+            return AdhocCaptureResult(device);
+        }
+
+        private static object AdhocCaptureResult(Device device) => new {
+            device.AdhocCaptureRequestId,
+            device.AdhocCaptureRequestedAt,
+            device.AdhocCaptureDeliveredAt
+        };
+
+        // Remote setup-AP window - see Device.SetupApRequestId. POST asks the board to open its
+        // setup hotspot on its next wake; asking again while one is outstanding replaces it.
+        // DELETE withdraws an outstanding request (not a window that's already open).
+        [HttpPost("{id}/SetupAp")]
+        public ActionResult<object> RequestSetupAp(int id){
+            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            device.SetupApRequestId++;
+            device.SetupApRequestedAt = DateTime.UtcNow;
+            device.SetupApDeliveredAt = null;
+            _appDbContext.SaveChanges();
+            _logger.LogInformation($"Setup AP request {device.SetupApRequestId} for device {id}");
+            return SetupApResult(device);
+        }
+
+        [HttpDelete("{id}/SetupAp")]
+        public ActionResult<object> CancelSetupAp(int id){
+            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            if(device.SetupApRequestedAt != null){
+                device.SetupApRequestedAt = null;
+                _appDbContext.SaveChanges();
+                _logger.LogInformation($"Setup AP request {device.SetupApRequestId} for device {id} cancelled");
+            }
+            return SetupApResult(device);
+        }
+
+        private static object SetupApResult(Device device) => new {
+            device.SetupApRequestId,
+            device.SetupApRequestedAt,
+            device.SetupApDeliveredAt,
+            device.SetupApLastResult,
+            device.SetupApLastResultAt
+        };
+
         // The ESP32's config-only check (DeviceConfig::configCheckIntervalS in the firmware) -
         // between full syncs it asks for just its config here instead of pushing telemetry to get
         // it back. Same {"device": ...} shape as the Telemetry/Image responses, so the firmware
         // applies it the same way. Anonymous like those endpoints: devices are identified by
         // serial number, not a login.
+        // setupApDone/setupApOpened: the board acknowledging a remote setup-AP request (see
+        // Device.SetupApRequestId) once its window has closed, and whether it actually opened.
         [AllowAnonymous]
         [HttpGet("Config")]
         public ActionResult<object> GetConfig([FromQuery] string serialNumber,
+                [FromQuery] int? setupApDone, [FromQuery] bool? setupApOpened,
                 [FromHeader(Name = FirmwareReportHelper.VersionHeader)] string? firmwareVersion,
                 [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard){
             Device? device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == serialNumber);
@@ -216,6 +311,12 @@ namespace timelapse.api{
             }
             // Also the board's heartbeat - see Device.LastSeenAt.
             DeviceContactHelper.Record(device, firmwareVersion, firmwareBoard);
+            if(setupApDone.HasValue && setupApDone.Value == device.SetupApRequestId){
+                device.SetupApLastResult = setupApOpened == true ? "Opened" : "Not opened - see the device log";
+                device.SetupApLastResultAt = DateTime.UtcNow;
+                device.SetupApRequestedAt = null;
+                _logger.LogInformation($"Device {device.Id} setup AP request {setupApDone}: {device.SetupApLastResult}");
+            }
             _appDbContext.SaveChanges();
             return new { device };
         }

@@ -14,6 +14,20 @@ export interface Device {
   // Heartbeat: when the board last reached the API (config check, telemetry or image upload),
   // UTC - see Device.LastSeenAt in timelapse.core. Null until it next checks in.
   lastSeenAt?: string | null;
+  // Ad-hoc capture (one photo + telemetry upload at the board's next config check) - see
+  // Device.AdhocCaptureRequestId in timelapse.core. requestedAt is non-null while outstanding.
+  adhocCaptureRequestId?: number;
+  adhocCaptureRequestedAt?: string | null;
+  // When the outstanding request first went out to the board in a config response.
+  adhocCaptureDeliveredAt?: string | null;
+  // Remote setup-AP window (the board's setup hotspot, opened on its next wake) - see
+  // Device.SetupApRequestId in timelapse.core. requestedAt is non-null while outstanding;
+  // lastResult/lastResultAt are what the board reported once the last window closed.
+  setupApRequestId?: number;
+  setupApRequestedAt?: string | null;
+  setupApDeliveredAt?: string | null;
+  setupApLastResult?: string | null;
+  setupApLastResultAt?: string | null;
   // Only populated by GET /api/Devices/{id} (single-device), not the list endpoint.
   sleepDuringNight?: boolean;
   daytimeStartsAtH?: number;

@@ -136,6 +136,39 @@ public class Device
     [System.Text.Json.Serialization.JsonIgnore]
     public DateTime? LastSeenAt {get; set;}
 
+    // Ad-hoc capture: a one-off "take a photo and upload it, with telemetry, now" request from the
+    // website (POST api/Devices/{id}/AdhocCapture), instead of turning the photo/sync intervals
+    // down and back up. Both ride along in every config response, so the board picks the request
+    // up at its next config check (or full sync). AdhocCaptureRequestedAt is non-null while a
+    // request is outstanding (UTC, when it was made). The board sends AdhocCaptureRequestId back
+    // with the image it took for it (ImagePostModel.AdhocRequestId), which clears the request - the
+    // id stops a late upload for an old request clearing a newer one.
+    public int AdhocCaptureRequestId {get; set;} = 0;
+    public DateTime? AdhocCaptureRequestedAt {get; set;}
+    // When the outstanding request first went out to the board in a config-bearing response
+    // (UTC) - i.e. the board has it, barring that response being lost on the way. Null until
+    // then; cleared by each new request. Set by DeviceContactHelper. Not sent to the board.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? AdhocCaptureDeliveredAt {get; set;}
+
+    // Remote setup-AP window: a one-off request from the website (POST api/Devices/{id}/SetupAp)
+    // for the board to open its setup hotspot + page (runSetupApWindow() in the firmware) on its
+    // next wake, so an installer on site can re-point it without opening the housing. Same shape
+    // as the ad-hoc capture fields above: rides along in every config response, RequestedAt is
+    // non-null while outstanding, and the id stops a late acknowledgement clearing a newer request.
+    // The board acknowledges once the window has closed (GET api/Devices/Config's setupApDone).
+    public int SetupApRequestId {get; set;} = 0;
+    public DateTime? SetupApRequestedAt {get; set;}
+    // Same as AdhocCaptureDeliveredAt. The window opens on the board's wake after this.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? SetupApDeliveredAt {get; set;}
+    // What the board reported for the last request ("Opened", or why it didn't), and when that
+    // arrived (UTC) - roughly when the window closed. Not sent to the board.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SetupApLastResult {get; set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? SetupApLastResultAt {get; set;}
+
     [System.Text.Json.Serialization.JsonIgnore]
     public List<Telemetry> Telemetries {get;} = new List<Telemetry>();
 

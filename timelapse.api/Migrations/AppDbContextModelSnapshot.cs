@@ -298,6 +298,18 @@ namespace timelapse.api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<DateTime?>("AdhocCaptureDeliveredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("adhoc_capture_delivered_at");
+
+                    b.Property<int>("AdhocCaptureRequestId")
+                        .HasColumnType("integer")
+                        .HasColumnName("adhoc_capture_request_id");
+
+                    b.Property<DateTime?>("AdhocCaptureRequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("adhoc_capture_requested_at");
+
                     b.Property<bool>("AllowFirmwareOverCellular")
                         .HasColumnType("boolean")
                         .HasColumnName("allow_firmware_over_cellular");
@@ -417,6 +429,26 @@ namespace timelapse.api.Migrations
                     b.Property<bool>("Service")
                         .HasColumnType("boolean")
                         .HasColumnName("service");
+
+                    b.Property<DateTime?>("SetupApDeliveredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("setup_ap_delivered_at");
+
+                    b.Property<string>("SetupApLastResult")
+                        .HasColumnType("text")
+                        .HasColumnName("setup_ap_last_result");
+
+                    b.Property<DateTime?>("SetupApLastResultAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("setup_ap_last_result_at");
+
+                    b.Property<int>("SetupApRequestId")
+                        .HasColumnType("integer")
+                        .HasColumnName("setup_ap_request_id");
+
+                    b.Property<DateTime?>("SetupApRequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("setup_ap_requested_at");
 
                     b.Property<string>("ShortDescription")
                         .IsRequired()

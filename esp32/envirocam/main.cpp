@@ -378,6 +378,22 @@ RTC_DATA_ATTR int bootCount = 0;
 // survives deep sleep but is re-initialised (to 0) by any other reset.
 RTC_DATA_ATTR uint8_t setupApWindowsLeft = 0;
 
+// Remote setup-AP request from the website - see Device.SetupApRequestId in timelapse.core, and
+// maybeRunSetupApWindow(). Picked up from any config response; the window opens at the top of
+// the next wake (loop() sleeps only SETUP_AP_NEXT_BOOT_DELAY_S while one is pending), since it has
+// to run before that wake's uplink comes up.
+// - setupApRequestPending: the server's request id still to open a window for, 0 = none.
+// - setupApRequestFinished: the last request a window was opened (or skipped) for - marked before
+//   the window opens, so a crash inside it can't re-open it, and so a response still showing it
+//   outstanding (before the acknowledgement below lands) doesn't re-arm it.
+// - setupApAckPending/setupApAckOpened: the request to acknowledge, and whether its window
+//   actually opened - sent on the next config check (see checkConfigOnly()), which this forces.
+// RTC memory: a power-on forgets all this, but a power-on arms the normal setup windows anyway.
+RTC_DATA_ATTR uint32_t setupApRequestPending = 0;
+RTC_DATA_ATTR uint32_t setupApRequestFinished = 0;
+RTC_DATA_ATTR uint32_t setupApAckPending = 0;
+RTC_DATA_ATTR bool setupApAckOpened = false;
+
 // See CLOCK_SESSION_FILE - set by updateClockSession() at the top of every runWakeCycle(), only
 // meaningful while the clock is unsynced (it picks the UNSYNCED_CAMERA_DIR subdirectory).
 uint32_t clockSessionId = 0;
@@ -420,6 +436,23 @@ RTC_DATA_ATTR time_t lastCaptureSlotUtc = 0;
 // applyDeviceConfigFromApiResponse()), for configCheckDue(). RTC memory: lost on power-on,
 // which just makes the first wake after check straight away.
 RTC_DATA_ATTR time_t lastConfigCheckUtc = 0;
+
+// Ad-hoc capture: a one-off "photo + telemetry upload now" request from the website - see
+// Device.AdhocCaptureRequestId in timelapse.core. Picked up from any config response (see
+// applyDeviceConfigFromApiResponse()), so a config-check wake acts on it straight away; one
+// picked up from a sync's responses is acted on next wake (adhocRequestPending forces a sync).
+// - adhocRequestPending: the server's request id still to do here, 0 = none.
+// - adhocCapturedFor: the request the photo now waiting in the backlog was taken for, so a wake
+//   whose upload failed retries the upload without taking another photo.
+// - adhocRequestFinished: the last request done (its photo uploaded) or given up on (see
+//   ADHOC_MAX_CAPTURE_ATTEMPTS), so a response still showing it outstanding doesn't re-arm it.
+// RTC memory: a power-on forgets all this - at worst one extra photo for a request the server
+// still shows outstanding.
+#define ADHOC_MAX_CAPTURE_ATTEMPTS 3
+RTC_DATA_ATTR uint32_t adhocRequestPending = 0;
+RTC_DATA_ATTR uint32_t adhocCapturedFor = 0;
+RTC_DATA_ATTR uint32_t adhocRequestFinished = 0;
+RTC_DATA_ATTR uint8_t adhocCaptureAttempts = 0;
 
 RTC_DATA_ATTR int gpsBackoffSkipsRemaining = 0;
 RTC_DATA_ATTR int gpsClockConsecutiveFailures = 0;
@@ -1053,7 +1086,7 @@ time_t readLastSyncTime();
 // Needed here since uploadPendingTelemetry()/uploadPendingImages() below call
 // captureIfDueDuringUpload(), which calls capturePhoto() - both defined near runWakeCycle()
 // further down still.
-DatedPath capturePhoto(TelemetryCounts &counts);
+DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled = true, bool *saved = nullptr);
 uint32_t secondsUntilNextCapture();
 void captureIfDueDuringUpload(TelemetryCounts &counts, bool nightCheckin);
 
@@ -1476,8 +1509,10 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
 {
     // The device object (~45 fields, ~2 KB of text) is copied into the document, strings included,
     // since the input is a String - 3072 leaves headroom now it also carries the OTA target fields
-    // (version, size, 64-char SHA-256). Too small fails the whole parse (NoMemory), not just a field.
-    DynamicJsonDocument doc(3072);
+    // (version, size, 64-char SHA-256), and 6144 since the ad-hoc capture and remote setup-AP
+    // fields (see adhocRequestPending/setupApRequestPending) - generous, as it's only held for the
+    // parse. Too small fails the whole parse (NoMemory), not just a field.
+    DynamicJsonDocument doc(6144);
     DeserializationError err = deserializeJson(doc, responseBody);
     if (err) {
         logf("Failed to parse API response: %s", err.c_str());
@@ -1502,6 +1537,38 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
         g_otaTarget.sha256.toLowerCase();
         g_otaTarget.allowOverCellular = device["allowFirmwareOverCellular"] | true;
     }
+    // See adhocRequestPending. A request with no AdhocCaptureRequestedAt is done or withdrawn.
+    if (!device["adhocCaptureRequestId"].isNull()) {
+        uint32_t requestId = device["adhocCaptureRequestId"] | 0UL;
+        bool outstanding = !device["adhocCaptureRequestedAt"].isNull();
+        if (outstanding && requestId != 0 && requestId != adhocRequestFinished) {
+            if (requestId != adhocRequestPending) {
+                logf("Ad-hoc capture requested (request %u)", (unsigned)requestId);
+                adhocRequestPending = requestId;
+                adhocCaptureAttempts = 0;
+            }
+        } else if (!outstanding && adhocRequestPending != 0) {
+            logf("Ad-hoc capture request %u no longer outstanding on the server - dropping it",
+                 (unsigned)adhocRequestPending);
+            adhocRequestPending = 0;
+        }
+    }
+
+    // See setupApRequestPending. As above, no SetupApRequestedAt means done or withdrawn.
+    if (!device["setupApRequestId"].isNull()) {
+        uint32_t requestId = device["setupApRequestId"] | 0UL;
+        bool outstanding = !device["setupApRequestedAt"].isNull();
+        if (outstanding && requestId != 0 && requestId != setupApRequestFinished) {
+            if (requestId != setupApRequestPending) {
+                logf("Setup AP window requested remotely (request %u) - opening it next wake", (unsigned)requestId);
+                setupApRequestPending = requestId;
+            }
+        } else if (!outstanding && setupApRequestPending != 0) {
+            logf("Setup AP request %u withdrawn on the server - dropping it", (unsigned)setupApRequestPending);
+            setupApRequestPending = 0;
+        }
+    }
+
     // Any config response means this boot reached the API - enough to keep a trial firmware.
     otaConfirmTrialIfPending();
 
@@ -3016,6 +3083,14 @@ bool uploadPendingImages(const String &deviceId, TelemetryCounts &counts, Device
             {"SerialNumber", deviceId},
             {"Timestamp", timestamp},
         };
+        // The photo taken for an ad-hoc request (see adhocRequestPending) is the newest file, and
+        // uploads go newest first - so it's this wake's first. Sending the id back clears the
+        // request on the server.
+        uint32_t adhocRequestId = 0;
+        if (filesUploaded == 0 && adhocRequestPending != 0 && adhocCapturedFor == adhocRequestPending) {
+            adhocRequestId = adhocRequestPending;
+            fields.push_back({"AdhocRequestId", String(adhocRequestId)});
+        }
 
         // Size and duration logged so upload speed can be read straight off the log.
         logf("Posting Image: %s (%u bytes)", fieldsToJson(fields).c_str(), (unsigned)file.size());
@@ -3037,6 +3112,13 @@ bool uploadPendingImages(const String &deviceId, TelemetryCounts &counts, Device
             SD.remove(filePath);
             filesRemoved++;
             filesUploaded++;
+            if (adhocRequestId != 0) {
+                // Before applying the response, which shows the request cleared.
+                logf("Ad-hoc capture request %u done", (unsigned)adhocRequestId);
+                adhocRequestFinished = adhocRequestId;
+                adhocRequestPending = 0;
+                adhocCapturedFor = 0;
+            }
             applyDeviceConfigFromApiResponse(responseBody, config);
             logf("Uploaded and deleted %s", filePath.c_str());
         } else {
@@ -4832,16 +4914,30 @@ void armSetupApWindows()
 //
 // A resetSetupApAttempts flag from the API (see setup()) is only seen at upload time, i.e. after
 // this has already been decided for the boot - so it takes effect from the next eligible boot.
+//
+// Also opens for a remote request from the website (see setupApRequestPending) - one window, on
+// the wake after the request arrived, regardless of reset reason. It doesn't use up any of this
+// power cycle's deliberate-reset windows, and is still subject to the crashed-window count below.
 void maybeRunSetupApWindow()
 {
-    if (!setupApEligibleThisBoot) {
+    uint32_t remoteRequestId = setupApRequestPending;
+    if (!setupApEligibleThisBoot && remoteRequestId == 0) {
         return;
     }
-    setupApEligibleThisBoot = false;
     // Used up whether or not it opens (e.g. skipped for crashing below) - loop()'s short sleep
     // between setup boots stops once this reaches 0. "/close" zeroes it.
-    if (setupApWindowsLeft > 0) {
+    if (setupApEligibleThisBoot && setupApWindowsLeft > 0) {
         setupApWindowsLeft--;
+    }
+    setupApEligibleThisBoot = false;
+    if (remoteRequestId != 0) {
+        // Done with before the window opens - see setupApRequestFinished. setupApAckOpened is
+        // only set once it's actually about to open, below.
+        logf("Opening setup AP window for remote request %u", (unsigned)remoteRequestId);
+        setupApRequestPending = 0;
+        setupApRequestFinished = remoteRequestId;
+        setupApAckPending = remoteRequestId;
+        setupApAckOpened = false;
     }
 
     int attempts = readSetupApAttempts();
@@ -4856,6 +4952,9 @@ void maybeRunSetupApWindow()
     }
     // Counted before the window opens, so a crash inside it (or in the teardown below) stays counted.
     writeSetupApAttempts(attempts + 1);
+    if (remoteRequestId != 0) {
+        setupApAckOpened = true;
+    }
 
     // Still worth opening without a camera - the clock/WiFi settings and status work regardless,
     // the "/frame" handler just answers 503 when it gets no frame.
@@ -5084,8 +5183,14 @@ void recordCaptureSlot()
     lastCaptureSlotUtc = now;
 }
 
-DatedPath capturePhoto(TelemetryCounts &counts)
+// scheduled: false for an ad-hoc capture (see adhocRequestPending) - it leaves the capture
+// schedule (lastCaptureSlotUtc / nextCaptureDueMs) alone. saved: set to whether the JPEG made it
+// onto the SD card.
+DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
 {
+    if (saved) {
+        *saved = false;
+    }
     // The first frame(s) out of a freshly (re)started sensor are usually still mid-convergence on
     // exposure/white balance - especially here, since the camera gets fully powered off between
     // every single wake (see setCameraPower(false) below), so this settling happens on every
@@ -5170,6 +5275,9 @@ DatedPath capturePhoto(TelemetryCounts &counts)
             jpg.write(frame->buf, frame->len);
             logf("JPG was written successfully, taking %lu ms", millis() - startTime);
             counts.pendingImages++;
+            if (saved) {
+                *saved = true;
+            }
         } else {
             logLine("JPG created failed!");
         }
@@ -5184,8 +5292,10 @@ DatedPath capturePhoto(TelemetryCounts &counts)
     // grid, so consecutive captures land as close to cameraIntervalS apart as the upload/GPS/
     // connect work in between allows - see captureIfDueDuringUpload() and loop()'s support-mode
     // delay, which schedule off this instead of just delaying a flat cameraIntervalS every time.
-    nextCaptureDueMs = millis() + deviceConfig.cameraIntervalS * 1000UL;
-    recordCaptureSlot();
+    if (scheduled) {
+        nextCaptureDueMs = millis() + deviceConfig.cameraIntervalS * 1000UL;
+        recordCaptureSlot();
+    }
 
     return datedPath;
 }
@@ -5271,11 +5381,22 @@ void checkConfigOnly(const String &deviceId, DeviceConfig &config)
         logLine("Config check: uplink down, skipping");
         return;
     }
+    // Acknowledges a remote setup-AP window, if one has run since the last check - see
+    // setupApAckPending.
+    String endpoint = "Devices/Config?serialNumber=" + deviceId;
+    uint32_t ackRequestId = setupApAckPending;
+    if (ackRequestId != 0) {
+        endpoint += "&setupApDone=" + String(ackRequestId) + "&setupApOpened=" + (setupApAckOpened ? "true" : "false");
+    }
     String responseBody;
-    int statusCode = getApi(g_apiConn, config.apiUrl, "Devices/Config?serialNumber=" + deviceId, responseBody);
+    int statusCode = getApi(g_apiConn, config.apiUrl, endpoint, responseBody);
     closeApiConnection(g_apiConn);   // nothing else goes over it on a config-check wake
     logApiResponse("Config check", statusCode, responseBody);
     if (statusCode == 200) {
+        if (ackRequestId != 0) {
+            logf("Setup AP request %u acknowledged", (unsigned)ackRequestId);
+            setupApAckPending = 0;
+        }
         applyDeviceConfigFromApiResponse(responseBody, config);
     }
 }
@@ -5925,12 +6046,14 @@ void runWakeCycle()
     // a wake landing a second or two short of it must still count as due.
     bool needsSync = (lastSyncTime == 0) || (now < lastSyncTime) || (now - lastSyncTime + SYNC_EARLY_TOLERANCE_S >= (time_t)deviceConfig.autoSyncPeriodS)
                       || readForceSyncFlag() || deviceConfig.supportMode || nightCheckin
-                      || g_otaTrial;   // a trial firmware has to reach the API this wake to be kept
+                      || g_otaTrial    // a trial firmware has to reach the API this wake to be kept
+                      || adhocRequestPending != 0;   // picked up by an earlier wake - see adhocRequestPending
 
     // Between full syncs: just fetch config (see checkConfigOnly()) - no telemetry/image/log
     // uploads, which are most of a sync's airtime. Not at night: the hourly check-in is already
     // a full sync.
-    bool needsConfigCheck = !needsSync && !nightCheckin && configCheckDue(now);
+    // A remote setup-AP window that has run still needs acknowledging - see setupApAckPending.
+    bool needsConfigCheck = !needsSync && !nightCheckin && (configCheckDue(now) || setupApAckPending != 0);
 
     // didConnectWiFi is really "reached the internet AND got synced time this cycle" - it gates
     // writeLastSyncTime()/the force-sync flag further down. WiFi is tried first; only if it can't associate do we spin up the modem's LTE
@@ -5983,8 +6106,28 @@ void runWakeCycle()
 
     // Done straight away rather than with the uploads, so a changed cameraIntervalS etc. already
     // applies to this wake's capture decision below.
-    if (needsConfigCheck) {
+    // On a full sync too when there's a setup-AP window to acknowledge (see setupApAckPending) -
+    // the sync's own uploads have no way to carry it.
+    if (needsConfigCheck || setupApAckPending != 0) {
         checkConfigOnly(getDeviceId(), deviceConfig);
+    }
+
+    // See adhocRequestPending - a request picked up just now by the config check, or by an earlier
+    // wake. Takes its photo unless one is already waiting to upload, and uploads either way, even
+    // on a config-check wake that would otherwise skip the uploads.
+    bool adhocUploadThisWake = adhocRequestPending != 0;
+    bool adhocCaptureThisWake = adhocUploadThisWake && adhocCapturedFor != adhocRequestPending;
+    if (adhocCaptureThisWake) {
+        if (adhocCaptureAttempts >= ADHOC_MAX_CAPTURE_ATTEMPTS) {
+            logf("Ad-hoc capture request %u failed %d times - giving up on it",
+                 (unsigned)adhocRequestPending, (int)adhocCaptureAttempts);
+            adhocRequestFinished = adhocRequestPending;
+            adhocRequestPending = 0;
+            adhocCaptureThisWake = false;
+            adhocUploadThisWake = false;
+        } else {
+            adhocCaptureAttempts++;
+        }
     }
 
     // See setupCameraNightExposure() below - decided here, ahead of camera_config_t, because
@@ -6007,17 +6150,33 @@ void runWakeCycle()
     // Decided here, after the sync, since a first sync can move the clock a long way. A night
     // check-in always captures (that's what it's for - see computeSleepSeconds()). A sync-only
     // wake (see secondsUntilNextCapture()) never powers the camera up at all.
-    bool captureThisWake = nightCheckin || captureDueNow();
+    //
+    // An ad-hoc capture (see adhocRequestPending) that isn't also due on the schedule leaves the
+    // schedule alone - the next scheduled photo still comes when it would have.
+    bool scheduledCapture = nightCheckin || captureDueNow();
+    bool captureThisWake = scheduledCapture || adhocCaptureThisWake;
     DatedPath datedPath;
     if (captureThisWake) {
         if (esp_camera_sensor_get() == nullptr && !initCamera(wantNightLongExposure())) {
             return;
         }
 
+        if (adhocCaptureThisWake) {
+            logf("Taking ad-hoc capture for request %u%s", (unsigned)adhocRequestPending,
+                 scheduledCapture ? " (scheduled capture due anyway)" : "");
+        }
+
         // See capturePhoto() - grabs the warmed-up frame, writes it to CAMERA_DIR, and schedules
         // nextCaptureDueMs off this capture's own timestamp for captureIfDueDuringUpload()/loop() to
         // use, in support mode.
-        datedPath = capturePhoto(counts);
+        bool saved = false;
+        datedPath = capturePhoto(counts, scheduledCapture, &saved);
+        if (!scheduledCapture) {
+            nextCaptureDueMs = millis() + secondsUntilNextCapture() * 1000UL;
+        }
+        if (adhocCaptureThisWake && saved) {
+            adhocCapturedFor = adhocRequestPending;
+        }
     } else {
         uint32_t untilCaptureS = secondsUntilNextCapture();
         logf("No capture due for %u s - sync-only wake", untilCaptureS);
@@ -6050,14 +6209,15 @@ void runWakeCycle()
     reconcileUnsyncedCaptures(counts);
 
     // Uploads only on a full sync - a config-check wake has the uplink up too, but its whole point
-    // is to skip this.
-    bool telemetryBacklogExcessive = needsSync && uploadPendingTelemetry(deviceId, counts, deviceConfig, nightCheckin);
+    // is to skip this. Except for an ad-hoc request, whose whole point is the upload.
+    bool uploadThisWake = needsSync || adhocUploadThisWake;
+    bool telemetryBacklogExcessive = uploadThisWake && uploadPendingTelemetry(deviceId, counts, deviceConfig, nightCheckin);
 
     // (There used to be second and third snapshots here, after the telemetry and image uploads.
     // Replaced by one shutdown record written right before deep sleep - see loop() - whose
     // uptimeSeconds covers the whole wake, including the upload and teardown time these missed.)
 
-    bool imagesBacklogExcessive = needsSync && uploadPendingImages(deviceId, counts, deviceConfig, nightCheckin);
+    bool imagesBacklogExcessive = uploadThisWake && uploadPendingImages(deviceId, counts, deviceConfig, nightCheckin);
 
     // Pushes any core dump (see checkAndLogCoreDump()) and any not-yet-sent log lines - including
     // this cycle's telemetry record and everything else logged so far - up to the API
@@ -6905,7 +7065,10 @@ void loop()
     // Still inside the setup window's boot budget (see SETUP_AP_MAX_BOOT_COUNT) - runSetupApWindow()
     // just ran for minutes on its own, so skip the normal wait on top of that and make the next
     // boot (and its own setup window, while the budget lasts) available almost immediately instead.
-    uint32_t sleepSeconds = (setupApWindowsLeft > 0) ? SETUP_AP_NEXT_BOOT_DELAY_S : computeSleepSeconds(deviceConfig);
+    // Likewise with a remote setup-AP request waiting (see setupApRequestPending): the installer
+    // is standing there, so open it straight away rather than after a full interval.
+    uint32_t sleepSeconds = (setupApWindowsLeft > 0 || setupApRequestPending != 0)
+                                ? SETUP_AP_NEXT_BOOT_DELAY_S : computeSleepSeconds(deviceConfig);
     // Shutdown record - the last thing before deep sleep, after the camera, WiFi and modem are all
     // off, so voltage_mv is the resting battery and uptimeSeconds is this whole wake's awake time
     // (setup window, sync, capture, uploads, teardown). With sleepSeconds alongside, each wake's

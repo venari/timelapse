@@ -40,11 +40,22 @@ namespace timelapse.api.Helpers
     // board checking in every minute doesn't turn every config read into a database write.
     // Called on every request from a board (config check, telemetry, image upload) - see
     // Device.LastSeenAt. The caller saves.
+    //
+    // Every one of those responses also carries the device's config back to the board, so this is
+    // where an outstanding ad-hoc capture / setup-AP request is first marked as delivered (see
+    // Device.AdhocCaptureDeliveredAt). Only callers that return the device may call this.
     public static class DeviceContactHelper
     {
         public static void Record(Device device, string? firmwareVersion = null, string? firmwareBoard = null)
         {
-            device.LastSeenAt = DateTime.UtcNow;
+            var now = DateTime.UtcNow;
+            device.LastSeenAt = now;
+            if(device.AdhocCaptureRequestedAt != null && device.AdhocCaptureDeliveredAt == null){
+                device.AdhocCaptureDeliveredAt = now;
+            }
+            if(device.SetupApRequestedAt != null && device.SetupApDeliveredAt == null){
+                device.SetupApDeliveredAt = now;
+            }
             FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard);
         }
     }

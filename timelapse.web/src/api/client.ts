@@ -90,6 +90,22 @@ export const api = {
     return response.data;
   },
 
+  async requestAdhocCapture(deviceId: number): Promise<void> {
+    await apiClient.post(`/api/Devices/${deviceId}/AdhocCapture`);
+  },
+
+  async cancelAdhocCapture(deviceId: number): Promise<void> {
+    await apiClient.delete(`/api/Devices/${deviceId}/AdhocCapture`);
+  },
+
+  async requestSetupAp(deviceId: number): Promise<void> {
+    await apiClient.post(`/api/Devices/${deviceId}/SetupAp`);
+  },
+
+  async cancelSetupAp(deviceId: number): Promise<void> {
+    await apiClient.delete(`/api/Devices/${deviceId}/SetupAp`);
+  },
+
   async getRecordedLocations(deviceId: number, days = 3): Promise<RecordedLocation[]> {
     const response = await apiClient.get<RecordedLocation[]>(
       `/api/Devices/${deviceId}/RecordedLocations?days=${days}`

@@ -7,6 +7,8 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
+import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
+import { SetupApButton } from '@/components/SetupApButton';
 import {
   Loader2,
   Battery,
@@ -291,9 +293,21 @@ export function TelemetryGraph() {
 
   return (
     <div className="container mx-auto py-8 px-4">
-      <div className="mb-6">
-        <h1 className="text-4xl font-bold mb-2">{device?.name || 'Loading...'}</h1>
-        <p className="text-muted-foreground">Telemetry Graphs</p>
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-4xl font-bold mb-2">{device?.name || 'Loading...'}</h1>
+          <p className="text-muted-foreground">Telemetry Graphs</p>
+        </div>
+        {device && (
+          <div className="flex flex-col items-end gap-2">
+            <AdhocCaptureButton
+              deviceId={device.id}
+              requestedAt={device.adhocCaptureRequestedAt}
+              deliveredAt={device.adhocCaptureDeliveredAt}
+            />
+            <SetupApButton device={device} />
+          </div>
+        )}
       </div>
 
       <div className="mb-6 space-y-4">
