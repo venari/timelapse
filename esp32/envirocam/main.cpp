@@ -210,6 +210,17 @@ extern "C" bool verifyRollbackLater()
                                         // just ran for minutes on its own
 #define SETUP_AP_WINDOW_MS       (10UL * 60 * 1000)  // How long the hotspot stays up before continuing on to deep sleep
                                                       // (the installer can close it sooner - "/close")
+// JPEG quality for the full-resolution capture (lower number = higher quality, bigger file).
+// esp32-camera sizes its JPEG frame buffer at a fixed width*height/5 (960 KB at QSXGA), and a
+// frame that doesn't fit is silently truncated and dropped - esp_camera_fb_get() just times out.
+// At q=5 a bright, detailed daytime scene runs past that (largest seen getting through: 926 KB;
+// esp32 2 failed every daytime capture 2026-12-04/05 while working all night). So capturePhoto()
+// shoots at CAPTURE_JPEG_QUALITY first and, if that comes back empty, retries at
+// CAPTURE_JPEG_QUALITY_FALLBACK - dark/plain scenes keep full quality, bright ones still get a frame.
+#define CAPTURE_JPEG_QUALITY           5
+#define CAPTURE_JPEG_QUALITY_FALLBACK  12
+#define CAPTURE_FALLBACK_ATTEMPTS      2   // At the fallback quality - the first grab after the change can
+                                           // still be a frame the sensor started encoding at the old quality
 #define SETUP_AP_STREAM_FRAMESIZE       FRAMESIZE_SVGA  // Much lighter than the QSXGA capture - plenty to check framing/focus
 #define SETUP_AP_STREAM_FRAME_INTERVAL_MS (300UL)      // Gap the page leaves between "/frame" requests - keeps the softAP link comfortable
 #define SETUP_AP_SSID_PREFIX     "EnviroCam-"
@@ -4913,7 +4924,7 @@ bool initCamera(bool nightLongExposure)
     config.pixel_format = PIXFORMAT_JPEG;  // JPEG formart
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
     config.fb_location = CAMERA_FB_IN_PSRAM;
-    config.jpeg_quality = 5;
+    config.jpeg_quality = CAPTURE_JPEG_QUALITY;   // See CAPTURE_JPEG_QUALITY_FALLBACK - capturePhoto() may drop it per-shot
     config.fb_count = 2;
 
     // camera init
@@ -5116,8 +5127,30 @@ DatedPath capturePhoto(TelemetryCounts &counts)
 
     camera_fb_t *frame = esp_camera_fb_get();
     if (!frame) {
-        logLine("First capture attempt failed, retrying once...");
-        frame = esp_camera_fb_get();
+        // Most likely cause (by far, going by esp32 2's day-fail/night-OK pattern) is a JPEG too
+        // big for the driver's fixed buffer - see CAPTURE_JPEG_QUALITY_FALLBACK. Retrying at the
+        // same quality can never fix that, so drop quality for the retry; still covers a one-off
+        // timeout/DMA hiccup just as well.
+        sensor_t *sensor = esp_camera_sensor_get();
+        if (sensor) {
+            logf("First capture attempt failed, retrying at JPEG quality %d (was %d) in case the frame overflowed the buffer...",
+                 CAPTURE_JPEG_QUALITY_FALLBACK, CAPTURE_JPEG_QUALITY);
+            sensor->set_quality(sensor, CAPTURE_JPEG_QUALITY_FALLBACK);
+            for (int attempt = 1; attempt <= CAPTURE_FALLBACK_ATTEMPTS && !frame; attempt++) {
+                frame = esp_camera_fb_get();
+                if (frame) {
+                    logf("Fallback-quality capture succeeded on attempt %d (%u bytes)", attempt, frame->len);
+                }
+            }
+            // Back to full quality for the next shot - support mode keeps the camera initialised
+            // across many captures (see captureIfDueDuringUpload()), so this would otherwise stick.
+            sensor->set_quality(sensor, CAPTURE_JPEG_QUALITY);
+        } else {
+            logLine("First capture attempt failed, retrying once...");
+            frame = esp_camera_fb_get();
+        }
+    } else {
+        logf("Captured at JPEG quality %d (%u bytes)", CAPTURE_JPEG_QUALITY, frame->len);
     }
 
     if (frame) {
