@@ -69,14 +69,23 @@ namespace timelapse.api{
             return new OkResult();
         }
 
-        // Returns one day's log as plain text - open it straight in a browser, or `curl` it.
+        // Returns one day's log as plain text. Sent as a download named the same way the
+        // firmware names rotated logs on the SD card (envirocam-YYYY-MM-DD.log - see
+        // rotateLogIfNeeded()), so a saved copy sits alongside SD-card pulls without renaming.
+        // The web log viewer fetches this via XHR, where Content-Disposition has no effect.
+        // Pass inline=true to have a browser display the text instead of saving it.
         [HttpGet]
-        public ActionResult GetLog([FromQuery] int deviceId, [FromQuery] string date){
+        public ActionResult GetLog([FromQuery] int deviceId, [FromQuery] string date, [FromQuery] bool inline = false){
             byte[] content = _storageHelper.DownloadBytes(LogBlobName(deviceId, date));
             if(content==null){
                 return new NotFoundResult();
             }
-            return new FileContentResult(content, "text/plain");
+            if(inline){
+                return new FileContentResult(content, "text/plain; charset=utf-8");
+            }
+            return new FileContentResult(content, "text/plain"){
+                FileDownloadName = $"envirocam-{date}.log"
+            };
         }
 
         // Which calendar days have a log available for this device, most recent first - drives

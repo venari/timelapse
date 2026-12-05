@@ -175,7 +175,7 @@ export function LogViewer() {
               </Button>
               {selectedDate && (
                 <Button variant="outline" size="sm" asChild>
-                  <a href={getLogUrl(id, selectedDate)} target="_blank" rel="noreferrer">
+                  <a href={getLogUrl(id, selectedDate)} download={`envirocam-${selectedDate}.log`}>
                     <Download className="h-4 w-4" />
                     Raw
                   </a>

@@ -120,6 +120,7 @@ app.MapFallbackToFile("/dashboard/{*path}", "dist/index.html");
 app.MapFallbackToFile("/device/{*path}", "dist/index.html");
 app.MapFallbackToFile("/image-view/{*path}", "dist/index.html");
 app.MapFallbackToFile("/telemetry/{*path}", "dist/index.html");
+app.MapFallbackToFile("/logs/{*path}", "dist/index.html");
 app.MapFallbackToFile("/login", "dist/index.html");
 // Public installer helper - copies phone GPS coords for the camera setup-AP page.
 app.MapFallbackToFile("/locate", "dist/index.html");
