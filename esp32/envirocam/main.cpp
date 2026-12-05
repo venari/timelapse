@@ -6108,7 +6108,8 @@ void runWakeCycle()
     // applies to this wake's capture decision below.
     // On a full sync too when there's a setup-AP window to acknowledge (see setupApAckPending) -
     // the sync's own uploads have no way to carry it.
-    if (needsConfigCheck || setupApAckPending != 0) {
+    bool setupApAckThisWake = setupApAckPending != 0;   // for the log upload below
+    if (needsConfigCheck || setupApAckThisWake) {
         checkConfigOnly(getDeviceId(), deviceConfig);
     }
 
@@ -6229,14 +6230,20 @@ void runWakeCycle()
     // see uploadPendingLogs()'s comment on its uplinkIsUp parameter for why: on cellular that call
     // is two live AT round trips, and this is already the third/fourth time in this cycle
     // something would otherwise independently re-verify the exact same connection.
-    if (needsSync) {
+    //
+    // Also after a remote request from the website (an ad-hoc capture, or acknowledging a setup-AP
+    // window - see adhocRequestPending/setupApAckPending), even on a config-check wake, so whoever
+    // asked can read how it went straight away rather than at the next full sync.
+    if (needsSync || adhocUploadThisWake || setupApAckThisWake) {
         bool uplinkIsUp = uplinkConnected();
         uploadPendingCoreDumps(deviceId, deviceConfig, uplinkIsUp);
         uploadPendingLogs(deviceId, deviceConfig, uplinkIsUp);
 
         // Last of the uploads: an update download is the biggest single transfer, and is the
         // one thing here that can wait for a later sync.
-        otaUpdateIfDue(deviceId, deviceConfig);
+        if (needsSync) {
+            otaUpdateIfDue(deviceId, deviceConfig);
+        }
     }
 
     // See the comment by needsSync above. FORCE_SYNC_FILE set here means next boot resyncs
