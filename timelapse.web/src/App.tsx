@@ -15,6 +15,9 @@ import { EventEdit } from '@/pages/EventEdit';
 import { Firmware } from '@/pages/Firmware';
 import { Cameras } from '@/pages/Cameras';
 import { SiteView } from '@/pages/SiteView';
+import { Teams } from '@/pages/Teams';
+import { TeamView } from '@/pages/TeamView';
+import { AcceptInvite } from '@/pages/AcceptInvite';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -31,12 +34,15 @@ function App() {
       <Router>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/invite/:token" element={<AcceptInvite />} />
           <Route path="/locate" element={<Locate />} />
           <Route element={<Layout />}>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/site/:siteId" element={<SiteView />} />
             <Route path="/cameras" element={<Cameras />} />
+            <Route path="/teams" element={<Teams />} />
+            <Route path="/team/:teamId" element={<TeamView />} />
             <Route path="/device/:deviceId" element={<ImageView />} />
             <Route path="/device/:deviceId/edit" element={<DeviceEdit />} />
             <Route path="/image-view/:deviceId" element={<ImageView />} />

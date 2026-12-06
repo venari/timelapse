@@ -30,6 +30,7 @@ namespace timelapse.infrastructure
         public DbSet<Image> Images { get; set; }
         public DbSet<Team> Teams { get; set; }
         public DbSet<TeamMember> TeamMembers { get; set; }
+        public DbSet<TeamInvite> TeamInvites { get; set; }
         public DbSet<Project> Projects { get; set; }
         public DbSet<Site> Sites { get; set; }
         public DbSet<Viewpoint> Viewpoints { get; set; }
@@ -51,6 +52,7 @@ namespace timelapse.infrastructure
             modelBuilder.Entity<Image>().ToTable("images");
             modelBuilder.Entity<Team>().ToTable("teams");
             modelBuilder.Entity<TeamMember>().ToTable("team_members");
+            modelBuilder.Entity<TeamInvite>().ToTable("team_invites");
             modelBuilder.Entity<Project>().ToTable("projects");
             modelBuilder.Entity<Site>().ToTable("sites");
             modelBuilder.Entity<Viewpoint>().ToTable("viewpoints");
@@ -87,6 +89,25 @@ namespace timelapse.infrastructure
             // Stored as text so the database reads sensibly and reordering the enum is harmless.
             modelBuilder.Entity<TeamMember>()
                 .Property(m => m.Role)
+                .HasConversion<string>();
+
+            modelBuilder.Entity<TeamInvite>()
+                .HasOne<AppUser>()
+                .WithMany()
+                .HasForeignKey(i => i.InvitedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
+            modelBuilder.Entity<TeamInvite>()
+                .HasOne(i => i.Team)
+                .WithMany(t => t.Invites)
+                .HasForeignKey(i => i.TeamId)
+                .OnDelete(DeleteBehavior.Cascade);
+            modelBuilder.Entity<TeamInvite>()
+                .HasIndex(i => i.TokenHash)
+                .IsUnique();
+            modelBuilder.Entity<TeamInvite>()
+                .HasIndex(i => new { i.TeamId, i.Email });
+            modelBuilder.Entity<TeamInvite>()
+                .Property(i => i.Role)
                 .HasConversion<string>();
 
             // Restrict throughout: deleting a team, site or viewpoint that still has history

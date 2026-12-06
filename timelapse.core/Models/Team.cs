@@ -16,6 +16,8 @@ public class Team
     [JsonIgnore]
     public List<TeamMember> Members {get;} = new();
     [JsonIgnore]
+    public List<TeamInvite> Invites {get;} = new();
+    [JsonIgnore]
     public List<Project> Projects {get;} = new();
     [JsonIgnore]
     public List<Site> Sites {get;} = new();
@@ -44,4 +46,30 @@ public class TeamMember
     public string UserId {get; set;} = "";
     public TeamRole Role {get; set;} = TeamRole.Viewer;
     public DateTime CreatedAt {get; set;} = DateTime.UtcNow;
+}
+
+// An emailed invitation for someone without an account. The link carries a random token; only
+// its SHA-256 is stored. Accepting creates the account (email counts as confirmed - the link
+// proved they get mail there) and the membership. People who already have an account are added
+// straight away instead, with no invite.
+public class TeamInvite
+{
+    public int Id {get; set;}
+    public int TeamId {get; set;}
+    [JsonIgnore]
+    public Team Team {get; set;} = null!;
+    [Required]
+    public string Email {get; set;} = "";
+    public TeamRole Role {get; set;} = TeamRole.Viewer;
+    [Required]
+    [JsonIgnore]
+    public string TokenHash {get; set;} = "";
+    // AspNetUsers.Id - FK configured in AppDbContext.
+    public string? InvitedByUserId {get; set;}
+    public DateTime CreatedAt {get; set;} = DateTime.UtcNow;
+    public DateTime ExpiresAt {get; set;}
+    public DateTime? AcceptedAt {get; set;}
+    public DateTime? RevokedAt {get; set;}
+
+    public bool IsPending(DateTime now) => AcceptedAt == null && RevokedAt == null && ExpiresAt > now;
 }

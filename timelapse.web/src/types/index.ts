@@ -106,6 +106,50 @@ export interface Team {
   myRole: TeamRole | null;
 }
 
+export interface TeamMemberRow {
+  userId: string;
+  email: string;
+  role: TeamRole;
+  createdAt: string;
+  isMe: boolean;
+  canManage: boolean;
+}
+
+export interface TeamInviteRow {
+  id: number;
+  email: string;
+  role: TeamRole;
+  createdAt: string;
+  expiresAt: string;
+  expired: boolean;
+  canManage: boolean;
+}
+
+// GET /api/Teams/{id} - the team page.
+export interface TeamDetail {
+  id: number;
+  name: string;
+  archived: boolean;
+  createdAt: string;
+  myRole: TeamRole | null;
+  canRename: boolean;
+  canManageMembers: boolean;
+  assignableRoles: TeamRole[];
+  members: TeamMemberRow[];
+  invites: TeamInviteRow[];
+  siteCount: number;
+  deviceCount: number;
+}
+
+// GET /api/Invites/Token/{token} - what the invite link's page shows.
+export interface InviteInfo {
+  email: string;
+  teamName: string;
+  role: TeamRole;
+  expiresAt: string;
+  hasAccount: boolean;
+}
+
 export interface Project {
   id: number;
   teamId: number;

@@ -1,6 +1,25 @@
 using System.ComponentModel.DataAnnotations;
+using timelapse.core.models;
 
 namespace timelapse.api{
+
+    public class InviteRequest
+    {
+        [Required, EmailAddress, MaxLength(256)]
+        public string Email {get; set;} = "";
+        public TeamRole Role {get; set;} = TeamRole.Viewer;
+    }
+
+    public class MemberRoleRequest
+    {
+        public TeamRole Role {get; set;}
+    }
+
+    public class AcceptInviteRequest
+    {
+        // Only for a new account; ignored when the email already has one.
+        public string? Password {get; set;}
+    }
 
     public class TeamRequest
     {

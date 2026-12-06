@@ -13,6 +13,9 @@ import type {
   Firmware,
   CurrentUser,
   Team,
+  TeamDetail,
+  TeamRole,
+  InviteInfo,
   Project,
   Site,
   SiteRequest,
@@ -280,8 +283,54 @@ export const api = {
     return response.data;
   },
   // Teams & projects
-  async getTeams(): Promise<Team[]> {
-    const response = await apiClient.get<Team[]>('/api/Teams');
+  async getTeams(includeArchived = false): Promise<Team[]> {
+    const response = await apiClient.get<Team[]>(`/api/Teams${includeArchived ? '?includeArchived=true' : ''}`);
+    return response.data;
+  },
+
+  async getTeam(id: number): Promise<TeamDetail> {
+    const response = await apiClient.get<TeamDetail>(`/api/Teams/${id}`);
+    return response.data;
+  },
+
+  async createTeam(name: string): Promise<{ id: number; name: string }> {
+    const response = await apiClient.post<{ id: number; name: string }>('/api/Teams', { name, archived: false });
+    return response.data;
+  },
+
+  async updateTeam(id: number, name: string, archived: boolean): Promise<void> {
+    await apiClient.put(`/api/Teams/${id}`, { name, archived });
+  },
+
+  async changeMemberRole(teamId: number, userId: string, role: TeamRole): Promise<void> {
+    await apiClient.put(`/api/Teams/${teamId}/Members/${encodeURIComponent(userId)}`, { role });
+  },
+
+  async removeMember(teamId: number, userId: string): Promise<void> {
+    await apiClient.delete(`/api/Teams/${teamId}/Members/${encodeURIComponent(userId)}`);
+  },
+
+  async inviteToTeam(teamId: number, email: string, role: TeamRole): Promise<{ added?: boolean; invited?: boolean; emailSent: boolean }> {
+    const response = await apiClient.post(`/api/Teams/${teamId}/Invites`, { email, role });
+    return response.data;
+  },
+
+  async resendInvite(inviteId: number): Promise<{ emailSent: boolean }> {
+    const response = await apiClient.post(`/api/Invites/${inviteId}/Resend`);
+    return response.data;
+  },
+
+  async revokeInvite(inviteId: number): Promise<void> {
+    await apiClient.delete(`/api/Invites/${inviteId}`);
+  },
+
+  async getInvite(token: string): Promise<InviteInfo> {
+    const response = await apiClient.get<InviteInfo>(`/api/Invites/Token/${encodeURIComponent(token)}`);
+    return response.data;
+  },
+
+  async acceptInvite(token: string, password: string | null): Promise<{ signedIn: boolean; teamId: number; teamName: string }> {
+    const response = await apiClient.post(`/api/Invites/Token/${encodeURIComponent(token)}/Accept`, { password });
     return response.data;
   },
 

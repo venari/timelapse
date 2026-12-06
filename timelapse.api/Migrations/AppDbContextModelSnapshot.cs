@@ -1003,6 +1003,70 @@ namespace timelapse.api.Migrations
                     b.ToTable("teams", (string)null);
                 });
 
+            modelBuilder.Entity("timelapse.core.models.TeamInvite", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime?>("AcceptedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("accepted_at");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("email");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("InvitedByUserId")
+                        .HasColumnType("text")
+                        .HasColumnName("invited_by_user_id");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("role");
+
+                    b.Property<int>("TeamId")
+                        .HasColumnType("integer")
+                        .HasColumnName("team_id");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("Id")
+                        .HasName("pk_team_invites");
+
+                    b.HasIndex("InvitedByUserId")
+                        .HasDatabaseName("ix_team_invites_invited_by_user_id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("ix_team_invites_token_hash");
+
+                    b.HasIndex("TeamId", "Email")
+                        .HasDatabaseName("ix_team_invites_team_id_email");
+
+                    b.ToTable("team_invites", (string)null);
+                });
+
             modelBuilder.Entity("timelapse.core.models.TeamMember", b =>
                 {
                     b.Property<int>("TeamId")
@@ -1408,6 +1472,24 @@ namespace timelapse.api.Migrations
                     b.Navigation("Team");
                 });
 
+            modelBuilder.Entity("timelapse.core.models.TeamInvite", b =>
+                {
+                    b.HasOne("timelapse.api.Areas.Identity.Data.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("InvitedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_team_invites_asp_net_users_invited_by_user_id");
+
+                    b.HasOne("timelapse.core.models.Team", "Team")
+                        .WithMany("Invites")
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_team_invites_teams_team_id");
+
+                    b.Navigation("Team");
+                });
+
             modelBuilder.Entity("timelapse.core.models.TeamMember", b =>
                 {
                     b.HasOne("timelapse.core.models.Team", "Team")
@@ -1484,6 +1566,8 @@ namespace timelapse.api.Migrations
             modelBuilder.Entity("timelapse.core.models.Team", b =>
                 {
                     b.Navigation("Devices");
+
+                    b.Navigation("Invites");
 
                     b.Navigation("Members");
 

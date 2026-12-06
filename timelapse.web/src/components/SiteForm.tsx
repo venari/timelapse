@@ -25,7 +25,7 @@ export function SiteForm({ site, onDone, onCancel }: SiteFormProps) {
   const queryClient = useQueryClient();
   const { data: user } = useQuery({ queryKey: ['auth', 'me'], queryFn: api.getCurrentUser });
   // Staff can create sites in any team, so they need the full list; others pick from their own.
-  const { data: allTeams } = useQuery({ queryKey: ['teams'], queryFn: api.getTeams, enabled: !!user?.isStaff });
+  const { data: allTeams } = useQuery({ queryKey: ['teams'], queryFn: () => api.getTeams(), enabled: !!user?.isStaff });
 
   const teamChoices = user?.isStaff
     ? (allTeams ?? []).map((t) => ({ id: t.id, name: t.name }))

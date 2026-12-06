@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { DeviceLocationMap } from '@/components/DeviceLocationMap';
+import { DeviceOwnerCard } from '@/components/DeviceOwnerCard';
 import { LastSeen } from '@/components/DeviceCard';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { DeviceUpdateRequest } from '@/types';
@@ -153,6 +154,8 @@ export function DeviceEdit() {
     queryFn: () => api.getDevice(Number(deviceId)),
     enabled: !!deviceId,
   });
+
+  const { data: currentUser } = useQuery({ queryKey: ['auth', 'me'], queryFn: api.getCurrentUser });
 
   const { data: firmware, isLoading: firmwareLoading, isError: firmwareError } = useQuery({
     queryKey: ['firmware'],
@@ -306,6 +309,8 @@ export function DeviceEdit() {
         <h1 className="text-4xl font-bold mb-2">Edit {device?.name}</h1>
         <p className="text-muted-foreground">Update device settings, camera configuration, and location</p>
       </div>
+
+      {currentUser?.isStaff && device && <DeviceOwnerCard device={device} />}
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
         <Card>

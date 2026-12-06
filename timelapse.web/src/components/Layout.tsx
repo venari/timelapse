@@ -36,6 +36,9 @@ export function Layout() {
               <Link to="/cameras" className="text-sm hover:underline">
                 Cameras
               </Link>
+              <Link to="/teams" className="text-sm hover:underline">
+                Teams
+              </Link>
               {user?.isStaff && (
                 <Link to="/firmware-updates" className="text-sm hover:underline">
                   Firmware
