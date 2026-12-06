@@ -271,7 +271,7 @@ namespace timelapse.api{
         }
 
         private record CurrentCamera(int AssignmentId, int DeviceId, string Name, DateTime Since,
-            DateTime? LastSeenAt, int? BatteryPercent, DateTime? TelemetryAt);
+            DateTime? LastSeenAt, int? BatteryPercent, DateTime? TelemetryAt, bool WideAngle);
 
         // The camera assigned to each viewpoint right now, with the bits of status a site team
         // needs (is it alive, is the battery OK) - not its config.
@@ -279,7 +279,7 @@ namespace timelapse.api{
             var now = DateTime.UtcNow;
             var current = _db.CameraAssignments
                 .Where(a => viewpointIds.Contains(a.ViewpointId) && a.StartTime <= now && (a.EndTime == null || a.EndTime > now))
-                .Select(a => new { a.Id, a.ViewpointId, a.DeviceId, a.Device.Name, a.StartTime, a.Device.LastSeenAt })
+                .Select(a => new { a.Id, a.ViewpointId, a.DeviceId, a.Device.Name, a.StartTime, a.Device.LastSeenAt, a.Device.WideAngle })
                 .ToList();
 
             var deviceIds = current.Select(c => c.DeviceId).ToList();
@@ -297,7 +297,7 @@ namespace timelapse.api{
                 if(t != null && t.BatteryPercent == 0 && t.BatteryVoltage > 0){
                     battery = VoltageToPercentageHelper.VoltageToPercentage(t.BatteryVoltage.Value / 1000.0);
                 }
-                return new CurrentCamera(c.Id, c.DeviceId, c.Name, c.StartTime, c.LastSeenAt, battery, t?.Timestamp);
+                return new CurrentCamera(c.Id, c.DeviceId, c.Name, c.StartTime, c.LastSeenAt, battery, t?.Timestamp, c.WideAngle);
             });
         }
 

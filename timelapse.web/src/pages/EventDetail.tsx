@@ -111,7 +111,19 @@ export function EventDetail() {
     <div className="container mx-auto py-8 px-4 max-w-4xl">
       <div className="mb-6 flex items-start justify-between">
         <div>
-          <h1 className="text-4xl font-bold mb-2">{event.device.name}</h1>
+          <h1 className="text-4xl font-bold mb-1">
+            {event.site ? (
+              <Link to={`/site/${event.site.id}`} className="hover:underline">
+                {event.site.name}
+              </Link>
+            ) : (
+              event.device.name
+            )}
+          </h1>
+          <p className="text-sm text-muted-foreground mb-2">
+            {event.viewpoint && event.viewpoint.name !== 'Main' && <>{event.viewpoint.name} · </>}
+            {event.site ? <>Camera {event.device.name}</> : 'Camera was in maintenance (not on a site)'}
+          </p>
           <div className="flex gap-2 flex-wrap">
             {event.eventTypes.map((et) => (
               <Badge key={et.id} variant="secondary">
@@ -120,12 +132,8 @@ export function EventDetail() {
             ))}
           </div>
         </div>
+        {event.canEdit && (
         <div className="flex gap-2">
-          <Link to={`/device/${event.device.id}/edit`}>
-            <Button variant="outline" size="icon" title="Edit device">
-              <Pencil className="h-4 w-4" />
-            </Button>
-          </Link>
           <Link to={`/event/${event.id}/edit`}>
             <Button variant="outline">
               <Pencil className="h-4 w-4 mr-2" />
@@ -149,6 +157,7 @@ export function EventDetail() {
             Delete
           </Button>
         </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

@@ -15,6 +15,13 @@ interface NightSchedule {
   utcOffsetMinutes: number;
 }
 
+/** A moment worth flagging on the bar, e.g. a camera swap on a viewpoint. */
+export interface TimelineMarker {
+  /** Epoch ms. */
+  time: number;
+  label: string;
+}
+
 interface ImageTimelineProps {
   images: TimelineImage[];
   currentIndex: number;
@@ -27,6 +34,8 @@ interface ImageTimelineProps {
   night?: NightSchedule;
   /** A gap with no frames longer than this counts as missing footage. */
   gapThresholdMs?: number;
+  /** Flagged moments (camera swaps) - drawn as markers, listed in the legend. */
+  markers?: TimelineMarker[];
 }
 
 const MINUTE = 60 * 1000;
@@ -94,6 +103,7 @@ export function ImageTimeline({
   onSeek,
   night,
   gapThresholdMs = DEFAULT_GAP_THRESHOLD_MS,
+  markers = [],
 }: ImageTimelineProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
@@ -251,6 +261,18 @@ export function ImageTimeline({
           />
         ))}
 
+        {/* Camera swaps etc. */}
+        {markers
+          .filter((m) => m.time >= windowStart && m.time <= windowEnd)
+          .map((m, i) => (
+            <div
+              key={`marker-${i}`}
+              title={`${m.label} - ${format(new Date(m.time), 'PPp')}`}
+              className="absolute inset-y-0 w-1 -translate-x-1/2 bg-amber-500"
+              style={{ left: `${pct(m.time)}%` }}
+            />
+          ))}
+
         {/* Hover guide + time tooltip */}
         {hoverMs != null && (
           <>
@@ -297,6 +319,15 @@ export function ImageTimeline({
               style={{ backgroundImage: NIGHT_STRIPES_SWATCH }}
             />
             Overnight (asleep)
+          </span>
+        )}
+        {markers.some((m) => m.time >= windowStart && m.time <= windowEnd) && (
+          <span className="flex items-center gap-1.5">
+            <span className="inline-block h-2 w-1 rounded-sm bg-amber-500" />
+            {markers
+              .filter((m) => m.time >= windowStart && m.time <= windowEnd)
+              .map((m) => `${m.label} (${format(new Date(m.time), 'd MMM HH:mm')})`)
+              .join(' · ')}
           </span>
         )}
         <span className="flex items-center gap-1.5">

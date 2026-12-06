@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import { getImageUrl } from '@/lib/imageUtils';
 import { AdhocCaptureButton } from './AdhocCaptureButton';
 import { SetupApButton } from './SetupApButton';
+import { PlacementLine } from './PlacementLine';
 
 interface DeviceCardProps {
   device: Device;
@@ -66,14 +67,17 @@ export function DeviceCard({ device }: DeviceCardProps) {
             </CardTitle>
             <CardDescription>{device.serialNumber}</CardDescription>
             <LastSeen lastSeenAt={device.lastSeenAt} />
-            <div className="mt-2 flex flex-col items-start gap-2">
-              <AdhocCaptureButton
-              deviceId={device.id}
-              requestedAt={device.adhocCaptureRequestedAt}
-              deliveredAt={device.adhocCaptureDeliveredAt}
-            />
-              <SetupApButton device={device} />
-            </div>
+            <PlacementLine device={device} />
+            {device.canManage && (
+              <div className="mt-2 flex flex-col items-start gap-2">
+                <AdhocCaptureButton
+                  deviceId={device.id}
+                  requestedAt={device.adhocCaptureRequestedAt}
+                  deliveredAt={device.adhocCaptureDeliveredAt}
+                />
+                <SetupApButton device={device} />
+              </div>
+            )}
           </div>
           <div className="flex items-start gap-2">
             <div className="flex gap-2 flex-wrap justify-end">
@@ -83,13 +87,15 @@ export function DeviceCard({ device }: DeviceCardProps) {
                 </Badge>
               ))}
             </div>
-            <Link
-              to={`/device/${device.id}/edit`}
-              className="text-muted-foreground hover:text-foreground"
-              aria-label="Edit device"
-            >
-              <Pencil className="h-4 w-4" />
-            </Link>
+            {device.canManage && (
+              <Link
+                to={`/device/${device.id}/edit`}
+                className="text-muted-foreground hover:text-foreground"
+                aria-label="Edit device"
+              >
+                <Pencil className="h-4 w-4" />
+              </Link>
+            )}
           </div>
         </div>
       </CardHeader>

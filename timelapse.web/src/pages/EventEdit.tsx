@@ -106,7 +106,7 @@ export function EventEdit() {
     <div className="container mx-auto py-8 px-4 max-w-3xl">
       <div className="mb-6">
         <h1 className="text-4xl font-bold mb-2">Edit Event</h1>
-        <p className="text-muted-foreground">{event.device.name}</p>
+        <p className="text-muted-foreground">{event.site?.name ?? event.device.name}</p>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
@@ -115,7 +115,11 @@ export function EventEdit() {
             <CardTitle>Browse frames</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <ImageScrubber deviceId={event.device.id} currentImage={currentImage} onNavigate={setCurrentImage} />
+            <ImageScrubber
+              source={event.viewpoint ? { kind: 'viewpoint', id: event.viewpoint.id } : { kind: 'device', id: event.device.id }}
+              currentImage={currentImage}
+              onNavigate={setCurrentImage}
+            />
             <div className="flex items-center justify-center gap-3">
               <Button type="button" variant="secondary" onClick={() => setStartTime(currentImage.timestamp)}>
                 <Flag className="h-4 w-4 mr-2" />

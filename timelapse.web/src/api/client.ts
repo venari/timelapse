@@ -11,7 +11,27 @@ import type {
   CreateEventRequest,
   UpdateEventRequest,
   Firmware,
+  CurrentUser,
+  Team,
+  Project,
+  Site,
+  SiteRequest,
+  Viewpoint,
+  ViewpointRequest,
+  Assignment,
+  ImageSource,
 } from '@/types';
+
+// Server error message from a failed call ({ error: "..." } bodies), else the axios message.
+export function errorMessage(error: unknown, fallback = 'Something went wrong'): string {
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data as { error?: string } | undefined;
+    if (data?.error) return data.error;
+    if (error.response?.status === 403) return "You don't have permission to do that.";
+    if (error.response?.status === 404) return 'Not found.';
+  }
+  return error instanceof Error ? error.message : fallback;
+}
 
 // In production the app is served from the same ASP.NET host as the API (see
 // vite.config.ts's build.outDir + Program.cs's fallback routes), so the correct
@@ -60,9 +80,9 @@ export const api = {
     await apiClient.post('/api/Auth/Logout');
   },
 
-  async getCurrentUser(): Promise<{ email: string } | null> {
+  async getCurrentUser(): Promise<CurrentUser | null> {
     try {
-      const response = await apiClient.get<{ email: string }>('/api/Auth/Me');
+      const response = await apiClient.get<CurrentUser>('/api/Auth/Me');
       return response.data;
     } catch (error) {
       if (axios.isAxiosError(error) && error.response?.status === 401) {
@@ -119,8 +139,9 @@ export const api = {
   },
 
   // Events
-  async getEvents(days: number): Promise<EventSummary[]> {
-    const response = await apiClient.get<EventSummary[]>(`/api/Event?days=${days}`);
+  async getEvents(days: number, siteId?: number): Promise<EventSummary[]> {
+    const siteParam = siteId != null ? `&siteId=${siteId}` : '';
+    const response = await apiClient.get<EventSummary[]>(`/api/Event?days=${days}${siteParam}`);
     return response.data;
   },
 
@@ -256,6 +277,114 @@ export const api = {
 
   async getCoreDumps(deviceId: number): Promise<string[]> {
     const response = await apiClient.get<string[]>(`/api/Log/CoreDump?deviceId=${deviceId}`);
+    return response.data;
+  },
+  // Teams & projects
+  async getTeams(): Promise<Team[]> {
+    const response = await apiClient.get<Team[]>('/api/Teams');
+    return response.data;
+  },
+
+  async getProjects(teamId?: number): Promise<Project[]> {
+    const response = await apiClient.get<Project[]>(`/api/Projects${teamId != null ? `?teamId=${teamId}` : ''}`);
+    return response.data;
+  },
+
+  async createProject(payload: { teamId: number; name: string; description: string }): Promise<Project> {
+    const response = await apiClient.post<Project>('/api/Projects', { ...payload, archived: false });
+    return response.data;
+  },
+
+  // Sites & viewpoints
+  async getSites(includeArchived = false): Promise<Site[]> {
+    const response = await apiClient.get<Site[]>(`/api/Sites?includeArchived=${includeArchived}`);
+    return response.data;
+  },
+
+  async getSite(siteId: number): Promise<Site> {
+    const response = await apiClient.get<Site>(`/api/Sites/${siteId}`);
+    return response.data;
+  },
+
+  async createSite(payload: SiteRequest): Promise<Site> {
+    const response = await apiClient.post<Site>('/api/Sites', payload);
+    return response.data;
+  },
+
+  async updateSite(siteId: number, payload: SiteRequest): Promise<Site> {
+    const response = await apiClient.put<Site>(`/api/Sites/${siteId}`, payload);
+    return response.data;
+  },
+
+  async deleteSite(siteId: number): Promise<void> {
+    await apiClient.delete(`/api/Sites/${siteId}`);
+  },
+
+  async createViewpoint(siteId: number, payload: ViewpointRequest): Promise<Viewpoint> {
+    const response = await apiClient.post<Viewpoint>(`/api/Sites/${siteId}/Viewpoints`, payload);
+    return response.data;
+  },
+
+  async updateViewpoint(viewpointId: number, payload: ViewpointRequest): Promise<Viewpoint> {
+    const response = await apiClient.put<Viewpoint>(`/api/Viewpoints/${viewpointId}`, payload);
+    return response.data;
+  },
+
+  async deleteViewpoint(viewpointId: number): Promise<void> {
+    await apiClient.delete(`/api/Viewpoints/${viewpointId}`);
+  },
+
+  // Images from a camera's own feed or a viewpoint's (across camera swaps).
+  async getSourceImages(source: ImageSource, startDate: string, endDate: string): Promise<Image[]> {
+    const url = source.kind === 'device'
+      ? `/api/Image/GetImagesBetweenDates?deviceId=${source.id}&startDate=${startDate}&endDate=${endDate}`
+      : `/api/Viewpoints/${source.id}/Images?startDate=${startDate}&endDate=${endDate}`;
+    const response = await apiClient.get<Image[]>(url);
+    return response.data;
+  },
+
+  async getSourceImageAtOrAround(source: ImageSource, timestamp: string, forwards = true): Promise<Image> {
+    const url = source.kind === 'device'
+      ? `/api/Image/GetImageAtOrAround?deviceId=${source.id}&timestamp=${timestamp}&forwards=${forwards}`
+      : `/api/Viewpoints/${source.id}/ImageAtOrAround?timestamp=${timestamp}&forwards=${forwards}`;
+    const response = await apiClient.get<Image>(url);
+    return response.data;
+  },
+
+  // Camera assignments
+  async getAssignments(filter: { deviceId?: number; viewpointId?: number }): Promise<Assignment[]> {
+    const q = filter.deviceId != null ? `deviceId=${filter.deviceId}` : `viewpointId=${filter.viewpointId}`;
+    const response = await apiClient.get<Assignment[]>(`/api/Assignments?${q}`);
+    return response.data;
+  },
+
+  // Put a camera at a viewpoint from `at` (default now): ends whatever it was doing and whatever
+  // camera the viewpoint had at that moment.
+  async assignCamera(payload: { deviceId: number; viewpointId: number; at?: string; endReason?: string }): Promise<Assignment> {
+    const response = await apiClient.post<Assignment>('/api/Assignments/Assign', payload);
+    return response.data;
+  },
+
+  // Take the camera off its viewpoint (to maintenance).
+  async endAssignment(assignmentId: number, payload: { at?: string; endReason?: string }): Promise<Assignment> {
+    const response = await apiClient.post<Assignment>(`/api/Assignments/${assignmentId}/End`, payload);
+    return response.data;
+  },
+
+  async updateAssignment(
+    assignmentId: number,
+    payload: { viewpointId: number; startTime: string; endTime: string | null; endReason: string }
+  ): Promise<Assignment> {
+    const response = await apiClient.put<Assignment>(`/api/Assignments/${assignmentId}`, payload);
+    return response.data;
+  },
+
+  async deleteAssignment(assignmentId: number): Promise<void> {
+    await apiClient.delete(`/api/Assignments/${assignmentId}`);
+  },
+
+  async setDeviceOwner(deviceId: number, teamId: number | null): Promise<Device> {
+    const response = await apiClient.put<Device>(`/api/Devices/${deviceId}/Owner`, { teamId });
     return response.data;
   },
 };

@@ -141,6 +141,8 @@ app.MapGet("/", () => Results.Redirect("/dashboard"));
 app.MapFallbackToFile("/dashboard", "dist/index.html");
 app.MapFallbackToFile("/dashboard/{*path}", "dist/index.html");
 app.MapFallbackToFile("/device/{*path}", "dist/index.html");
+app.MapFallbackToFile("/site/{*path}", "dist/index.html");
+app.MapFallbackToFile("/cameras", "dist/index.html");
 app.MapFallbackToFile("/image-view/{*path}", "dist/index.html");
 app.MapFallbackToFile("/telemetry/{*path}", "dist/index.html");
 app.MapFallbackToFile("/logs/{*path}", "dist/index.html");

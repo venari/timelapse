@@ -13,6 +13,8 @@ import { EventCreate } from '@/pages/EventCreate';
 import { EventDetail } from '@/pages/EventDetail';
 import { EventEdit } from '@/pages/EventEdit';
 import { Firmware } from '@/pages/Firmware';
+import { Cameras } from '@/pages/Cameras';
+import { SiteView } from '@/pages/SiteView';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -33,7 +35,9 @@ function App() {
           <Route element={<Layout />}>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/device/:deviceId" element={<Dashboard />} />
+            <Route path="/site/:siteId" element={<SiteView />} />
+            <Route path="/cameras" element={<Cameras />} />
+            <Route path="/device/:deviceId" element={<ImageView />} />
             <Route path="/device/:deviceId/edit" element={<DeviceEdit />} />
             <Route path="/image-view/:deviceId" element={<ImageView />} />
             <Route path="/telemetry/:deviceId" element={<TelemetryGraph />} />
@@ -42,7 +46,6 @@ function App() {
             <Route path="/event/new/:imageId" element={<EventCreate />} />
             <Route path="/event/:eventId" element={<EventDetail />} />
             <Route path="/event/:eventId/edit" element={<EventEdit />} />
-            {/* Not "/firmware" - the Razor Firmware page owns that path on the server (see Program.cs). */}
             <Route path="/firmware-updates" element={<Firmware />} />
           </Route>
         </Routes>
