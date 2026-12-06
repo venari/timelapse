@@ -17,8 +17,9 @@ namespace timelapse.api{
     [Authorize]
     public class LogController{
 
-        public LogController(AppDbContext appDbContext, ILogger<LogController> logger, IConfiguration configuration, IMemoryCache memoryCache){
+        public LogController(AppDbContext appDbContext, ILogger<LogController> logger, IConfiguration configuration, IMemoryCache memoryCache, timelapse.api.Services.AccessService access){
             _appDbContext = appDbContext;
+            _access = access;
             _logger = logger;
             _storageHelper = new StorageHelper(configuration, logger, memoryCache);
         }
@@ -26,6 +27,16 @@ namespace timelapse.api{
         private AppDbContext _appDbContext;
         private ILogger _logger;
         private StorageHelper _storageHelper;
+        private timelapse.api.Services.AccessService _access;
+
+        // Logs and core dumps are the camera's own - owner team (or Venari staff) only. date and
+        // fileName go into blob names, and System.Uri collapses "../" segments, so they're
+        // restricted to a plain date / a single path segment to stop reading another device's.
+        private bool CanReadLogs(int deviceId) => _access.FindVisibleDevice(deviceId) != null;
+        private static bool IsValidDate(string date) =>
+            System.Text.RegularExpressions.Regex.IsMatch(date ?? "", @"^\d{4}-\d{2}-\d{2}$");
+        private static bool IsValidFileName(string fileName) =>
+            !string.IsNullOrEmpty(fileName) && !fileName.Contains('/') && !fileName.Contains('\\') && !fileName.Contains("..");
 
         private static string LogBlobName(int deviceId, string date) => $"logs/{deviceId}/{date}.log";
         private static string CoreDumpBlobPrefix(int deviceId) => $"logs/{deviceId}/coredumps/";
@@ -76,6 +87,9 @@ namespace timelapse.api{
         // Pass inline=true to have a browser display the text instead of saving it.
         [HttpGet]
         public ActionResult GetLog([FromQuery] int deviceId, [FromQuery] string date, [FromQuery] bool inline = false){
+            if(!CanReadLogs(deviceId) || !IsValidDate(date)){
+                return new NotFoundResult();
+            }
             byte[] content = _storageHelper.DownloadBytes(LogBlobName(deviceId, date));
             if(content==null){
                 return new NotFoundResult();
@@ -92,6 +106,9 @@ namespace timelapse.api{
         // whatever picks a date to pass to GetLog() above.
         [HttpGet("Dates")]
         public ActionResult<IEnumerable<string>> GetDates([FromQuery] int deviceId){
+            if(!CanReadLogs(deviceId)){
+                return new NotFoundResult();
+            }
             string prefix = $"logs/{deviceId}/";
             var dates = _storageHelper.ListBlobNames(prefix)
                 .Where(name => name.EndsWith(".log") && !name.Substring(prefix.Length).Contains('/'))
@@ -108,6 +125,9 @@ namespace timelapse.api{
         // since it's one device crashing occasionally, not a firehose).
         [HttpGet("CoreDump")]
         public ActionResult<IEnumerable<string>> GetCoreDumps([FromQuery] int deviceId){
+            if(!CanReadLogs(deviceId)){
+                return new NotFoundResult();
+            }
             string prefix = CoreDumpBlobPrefix(deviceId);
             var names = _storageHelper.ListBlobNames(prefix)
                 .Select(name => name.Substring(prefix.Length))
@@ -124,6 +144,9 @@ namespace timelapse.api{
         // the summary line.
         [HttpGet("CoreDump/{fileName}")]
         public ActionResult GetCoreDump([FromQuery] int deviceId, string fileName){
+            if(!CanReadLogs(deviceId) || !IsValidFileName(fileName)){
+                return new NotFoundResult();
+            }
             byte[] content = _storageHelper.DownloadBytes(CoreDumpBlobPrefix(deviceId) + fileName);
             if(content==null){
                 return new NotFoundResult();

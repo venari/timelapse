@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using timelapse.api.Areas.Identity.Data;
+using timelapse.api.Services;
 using timelapse.core.models;
 using timelapse.infrastructure;
 
@@ -13,16 +14,20 @@ namespace timelapse.api{
     [Authorize]
     public class EventController : ControllerBase{
 
-        public EventController(AppDbContext appDbContext, ILogger<EventController> logger){
+        public EventController(AppDbContext appDbContext, ILogger<EventController> logger, AccessService access){
             _appDbContext = appDbContext;
             _logger = logger;
+            _access = access;
         }
 
         private AppDbContext _appDbContext;
         private ILogger _logger;
+        private AccessService _access;
 
+        // Events the user can see (see AccessService.VisibleEvents), optionally just one site's
+        // or one viewpoint's.
         [HttpGet]
-        public ActionResult<IEnumerable<object>> GetEvents([FromQuery] int days = 7){
+        public ActionResult<IEnumerable<object>> GetEvents([FromQuery] int days = 7, [FromQuery] int? siteId = null, [FromQuery] int? viewpointId = null){
             DateTime cutOff = DateTime.UtcNow.AddDays(-1 * days);
 
             // Matches the clamp already in Events/Index.cshtml.cs.
@@ -31,12 +36,21 @@ namespace timelapse.api{
                 cutOff = floor;
             }
 
-            var events = _appDbContext.Events
+            var query = _access.VisibleEvents(_appDbContext.Events)
+                .Where(e => e.EndTime >= cutOff);
+            if(siteId != null){
+                query = query.Where(e => e.Viewpoint != null && e.Viewpoint.SiteId == siteId);
+            }
+            if(viewpointId != null){
+                query = query.Where(e => e.ViewpointId == viewpointId);
+            }
+
+            var events = query
                 .Include(e => e.Device)
+                .Include(e => e.Viewpoint).ThenInclude(v => v!.Site)
                 .Include(e => e.EventTypes)
                 .Include(e => e.StartImage)
                 .Include(e => e.EndImage)
-                .Where(e => e.EndTime >= cutOff)
                 .OrderByDescending(e => e.StartTime)
                 .ToList();
 
@@ -54,8 +68,9 @@ namespace timelapse.api{
 
         [HttpGet("{id}")]
         public ActionResult<object> GetEvent(int id){
-            var Event = _appDbContext.Events
+            var Event = _access.VisibleEvents(_appDbContext.Events)
                 .Include(e => e.Device)
+                .Include(e => e.Viewpoint).ThenInclude(v => v!.Site)
                 .Include(e => e.EventTypes)
                 .Include(e => e.StartImage)
                 .Include(e => e.EndImage)
@@ -67,12 +82,13 @@ namespace timelapse.api{
 
             // Same +/- 5 minute window as Events/Detail.cshtml.cs, used to drive the
             // frame-by-frame scrubber on the event detail page.
-            var eventImages = _appDbContext.Images
-                .Where(i => i.DeviceId == Event.DeviceId
-                    && i.Timestamp >= Event.StartTime.ToUniversalTime().AddMinutes(-5)
-                    && i.Timestamp <= Event.EndTime.ToUniversalTime().AddMinutes(5))
+            // From the viewpoint, so a camera swap inside the window doesn't cut the scrubber short.
+            var windowStart = Event.StartTime.ToUniversalTime().AddMinutes(-5);
+            var windowEnd = Event.EndTime.ToUniversalTime().AddMinutes(5);
+            var eventImages = EventImageSource(Event)
+                .Where(i => i.Timestamp >= windowStart && i.Timestamp <= windowEnd)
                 .OrderBy(i => i.Timestamp)
-                .Select(i => new { i.Id, i.Timestamp, i.BlobUri })
+                .Select(i => new { i.Id, i.Timestamp, i.BlobUri, i.DeviceId })
                 .ToList();
 
             var userNames = GetUserNames(new[] { Event.CreatedByUserId, Event.LastEditedByUserId });
@@ -85,6 +101,9 @@ namespace timelapse.api{
                 Event.CreatedDate,
                 Event.LastEditedDate,
                 Device = new { Event.Device.Id, Event.Device.Name, Event.Device.Description },
+                Site = SiteSummary(Event),
+                Viewpoint = ViewpointSummary(Event),
+                CanEdit = _access.CanEditEvent(Event.ViewpointId, Event.DeviceId),
                 EventTypes = Event.EventTypes.OrderBy(et => et.Name).Select(et => new { et.Id, et.Name }),
                 StartImage = Event.StartImage,
                 EndImage = Event.EndImage,
@@ -104,8 +123,15 @@ namespace timelapse.api{
             }
 
             var image = _appDbContext.Images.FirstOrDefault(i => i.Id == request.ImageId);
-            if(image == null){
+            if(image == null || !_access.CanViewImage(image)){
                 return new NotFoundResult();
+            }
+
+            // The event goes on wherever the camera was when it took the image the user started
+            // from (null = it was in maintenance).
+            var viewpointId = _appDbContext.ViewpointIdAt(image.DeviceId, image.Timestamp);
+            if(!_access.CanEditEvent(viewpointId, image.DeviceId)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
 
             var validationError = ValidateEventRequest(request.StartTime, request.EndTime, request.EventTypeIds);
@@ -116,7 +142,7 @@ namespace timelapse.api{
             var newEvent = new Event();
             newEvent.LastEditedByUserId = newEvent.CreatedByUserId = user.Id;
             newEvent.DeviceId = image.DeviceId;
-            newEvent.ViewpointId = _appDbContext.ViewpointIdAt(image.DeviceId, request.StartTime);
+            newEvent.ViewpointId = viewpointId;
             newEvent.StartTime = request.StartTime;
             newEvent.EndTime = request.EndTime;
             newEvent.Description = request.Description;
@@ -137,12 +163,15 @@ namespace timelapse.api{
                 return new UnauthorizedResult();
             }
 
-            var existingEvent = _appDbContext.Events
+            var existingEvent = _access.VisibleEvents(_appDbContext.Events)
                 .Include(e => e.EventTypes)
                 .FirstOrDefault(e => e.Id == id);
 
             if(existingEvent == null){
                 return new NotFoundResult();
+            }
+            if(!_access.CanEditEvent(existingEvent.ViewpointId, existingEvent.DeviceId)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
 
             var validationError = ValidateEventRequest(request.StartTime, request.EndTime, request.EventTypeIds);
@@ -169,10 +198,13 @@ namespace timelapse.api{
         public ActionResult<Event> Delete(int eventId){
             _logger.LogInformation($"Deleting Event {eventId}...");
 
-            Event Event = _appDbContext.Events.FirstOrDefault(e => e.Id == eventId);
+            Event Event = _access.VisibleEvents(_appDbContext.Events).FirstOrDefault(e => e.Id == eventId);
 
             if(Event==null){
                 return new NotFoundResult();
+            }
+            if(!_access.CanEditEvent(Event.ViewpointId, Event.DeviceId)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
 
             _appDbContext.Events.Remove(Event);
@@ -200,9 +232,22 @@ namespace timelapse.api{
         }
 
         private void ApplyStartAndEndImages(Event Event){
-            Event.StartImage = _appDbContext.Images.OrderBy(i => i.Timestamp).FirstOrDefault(i => i.DeviceId == Event.DeviceId && i.Timestamp >= Event.StartTime);
-            Event.EndImage = _appDbContext.Images.OrderByDescending(i => i.Timestamp).FirstOrDefault(i => i.DeviceId == Event.DeviceId && i.Timestamp <= Event.EndTime);
+            Event.StartImage = EventImageSource(Event).OrderBy(i => i.Timestamp).FirstOrDefault(i => i.Timestamp >= Event.StartTime);
+            Event.EndImage = EventImageSource(Event).OrderByDescending(i => i.Timestamp).FirstOrDefault(i => i.Timestamp <= Event.EndTime);
         }
+
+        // An event's imagery is its viewpoint's (across camera swaps); an event with no viewpoint
+        // (camera was in maintenance) just uses its camera's.
+        private IQueryable<Image> EventImageSource(Event Event) =>
+            Event.ViewpointId != null
+                ? _appDbContext.ViewpointImages(Event.ViewpointId.Value)
+                : _appDbContext.Images.Where(i => i.DeviceId == Event.DeviceId);
+
+        private static object? SiteSummary(Event Event) =>
+            Event.Viewpoint == null ? null : new { Event.Viewpoint.Site.Id, Event.Viewpoint.Site.Name };
+
+        private static object? ViewpointSummary(Event Event) =>
+            Event.Viewpoint == null ? null : new { Event.Viewpoint.Id, Event.Viewpoint.Name };
 
         private object ToSummary(Event Event, Dictionary<string, string> userNames){
             return new {
@@ -212,6 +257,8 @@ namespace timelapse.api{
                 Event.Description,
                 Event.CreatedDate,
                 Device = new { Event.Device.Id, Event.Device.Name, Event.Device.Description },
+                Site = SiteSummary(Event),
+                Viewpoint = ViewpointSummary(Event),
                 EventTypes = Event.EventTypes.OrderBy(et => et.Name).Select(et => new { et.Id, et.Name }),
                 StartImage = Event.StartImage,
                 EndImage = Event.EndImage,

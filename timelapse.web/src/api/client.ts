@@ -154,11 +154,6 @@ export const api = {
     return response.data;
   },
 
-  async getLatestImage(deviceId: number): Promise<string> {
-    const response = await apiClient.get<string>(`/api/Image/Latest?deviceId=${deviceId}`);
-    return response.data;
-  },
-
   async getImageAtOrAround(
     deviceId: number,
     timestamp: string,

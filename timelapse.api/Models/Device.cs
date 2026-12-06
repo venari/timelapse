@@ -10,6 +10,8 @@ namespace timelapse.api{
         public string SerialNumber {get; set;}
         public string ShortDescription {get; set;}
         public string Description {get; set;}
+        // Team that owns the new camera; null = Venari staff only until given to a team.
+        public int? OwnerTeamId {get; set;}
     }
 
     // The board pushing a network config change made on its setup page - see

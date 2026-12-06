@@ -27,8 +27,9 @@ namespace timelapse.api{
     [Authorize]
     public class FirmwareController : ControllerBase {
 
-        public FirmwareController(AppDbContext appDbContext, ILogger<FirmwareController> logger, FirmwareService firmwareService){
+        public FirmwareController(AppDbContext appDbContext, ILogger<FirmwareController> logger, FirmwareService firmwareService, AccessService access){
             _appDbContext = appDbContext;
+            _access = access;
             _logger = logger;
             _firmwareService = firmwareService;
         }
@@ -36,12 +37,16 @@ namespace timelapse.api{
         private readonly AppDbContext _appDbContext;
         private readonly ILogger _logger;
         private readonly FirmwareService _firmwareService;
+        private readonly AccessService _access;
 
         // Newest first, each with the (non-retired) devices targeting it and running it - what the
         // React Firmware page shows.
         [HttpGet]
+        // Readable by any logged-in user (the device edit page lists it); the devices listed under
+        // each image are only the ones the user can see. Upload/delete and setting a device's
+        // target are Venari staff only.
         public ActionResult<IEnumerable<object>> List(){
-            var devices = _appDbContext.Devices
+            var devices = _access.VisibleDevices(_appDbContext.Devices)
                 .Where(d => !d.Retired && (d.TargetFirmwareId != null || d.FirmwareVersion != null))
                 .Select(d => new { d.Id, d.Name, d.TargetFirmwareId, d.FirmwareVersion, d.FirmwareBoard })
                 .ToList();
@@ -58,6 +63,7 @@ namespace timelapse.api{
         }
 
         [HttpPost]
+        [Authorize(Roles = timelapse.api.Data.DbInitializer.RoleName_Admin)]
         [RequestSizeLimit(8 * 1024 * 1024)]
         public ActionResult<Firmware> Upload([FromForm] FirmwareUploadModel model){
             if(model.File == null){
@@ -128,6 +134,7 @@ namespace timelapse.api{
         }
 
         [HttpDelete("{id}")]
+        [Authorize(Roles = timelapse.api.Data.DbInitializer.RoleName_Admin)]
         public ActionResult Delete(int id){
             var firmware = _appDbContext.Firmware.FirstOrDefault(f => f.Id == id);
             if(firmware == null){

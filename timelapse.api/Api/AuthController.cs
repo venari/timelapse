@@ -15,10 +15,15 @@ namespace timelapse.api{
     [ApiController]
     public class AuthController : ControllerBase{
 
-        public AuthController(SignInManager<AppUser> signInManager, ILogger<AuthController> logger){
+        public AuthController(SignInManager<AppUser> signInManager, ILogger<AuthController> logger, timelapse.api.Services.AccessService access, timelapse.infrastructure.AppDbContext db){
             _signInManager = signInManager;
             _logger = logger;
+            _access = access;
+            _db = db;
         }
+
+        private timelapse.api.Services.AccessService _access;
+        private timelapse.infrastructure.AppDbContext _db;
 
         private SignInManager<AppUser> _signInManager;
         private ILogger _logger;
@@ -62,7 +67,17 @@ namespace timelapse.api{
                 return new UnauthorizedResult();
             }
 
-            return new { email = User.Identity.Name };
+            // isStaff = Venari staff (Identity "Admin" role). teams = the user's teams and their
+            // role in each, so the UI can decide what to offer (it's re-checked server-side).
+            var teamIds = _access.TeamRoles.Keys.ToList();
+            var teamNames = _db.Teams.Where(t => teamIds.Contains(t.Id)).ToDictionary(t => t.Id, t => t.Name);
+            return new {
+                email = User.Identity.Name,
+                isStaff = _access.IsStaff,
+                teams = _access.TeamRoles
+                    .Select(kv => new { id = kv.Key, name = teamNames.GetValueOrDefault(kv.Key, ""), role = kv.Value.ToString() })
+                    .OrderBy(t => t.name)
+            };
         }
     }
 }

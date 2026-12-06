@@ -14,20 +14,23 @@ namespace timelapse.api.Data
     {
         public const string RoleName_Admin = "Admin";
 
-        public static void Initialize(AppDbContext context, UserManager<AppUser> userManager, RoleManager<IdentityRole> roleManager)
+        public static void Initialize(AppDbContext context, UserManager<AppUser> userManager, RoleManager<IdentityRole> roleManager, Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             context.Database.EnsureCreated();
 
             // Create roles first
             CreateRoleIfNotExists(roleManager, RoleName_Admin);
 
-            // Create admin user with password
-            CreateUserIfNotExists(userManager, "admin@enviroeyes", "admin@enviroeyes", "Enviroeyes123!", RoleName_Admin);
+            // Bootstrap a first Venari staff account on an empty database, only if one is configured
+            // (InitialAdmin:Email / InitialAdmin:Password, e.g. user-secrets). Never a password in
+            // source: this used to create admin@enviroeyes with a fixed password on every startup.
+            var initialAdminEmail = configuration["InitialAdmin:Email"];
+            var initialAdminPassword = configuration["InitialAdmin:Password"];
+            if (!string.IsNullOrWhiteSpace(initialAdminEmail) && !string.IsNullOrWhiteSpace(initialAdminPassword))
+            {
+                CreateUserIfNotExists(userManager, initialAdminEmail, initialAdminEmail, initialAdminPassword, RoleName_Admin);
+            }
 
-            // Create other users
-            // CreateUserIfNotExists(userManager, "leigh@venari.co.nz", "leigh@venari.co.nz", "Enviroeyes123!", RoleName_Admin);
-            // CreateUserIfNotExists(userManager, "Cameron.McDonald@zealandia.eco", "Cameron.McDonald@zealandia.eco", "Enviroeyes123!", RoleName_Admin);
-            // CreateUserIfNotExists(userManager, "tom.stephenson@zealandia.eco", "tom.stephenson@zealandia.eco", "Enviroeyes123!", RoleName_Admin);
 
 
             if (!context.EventTypes.Any())
@@ -46,32 +49,6 @@ namespace timelapse.api.Data
             }
 
 
-            // if(!context.UserRoles.Any()){
-
-            //     var userLeigh = context.Users.Single(u => u.UserName == "leigh@venari.co.nz");
-            //     var userCameron = context.Users.Single(u => u.UserName == "Cameron.McDonald@zealandia.eco ");
-            //     var userTom = context.Users.Single(u => u.UserName == "tom.stephenson@zealandia.eco");
-
-            //     var roleAdmin = context.Roles.Single(r => r.Name == RoleName_Admin);
-
-            //     context.UserRoles.AddRange(
-
-            //         new Microsoft.AspNetCore.Identity.IdentityUserRole<string>(){
-            //             UserId = userLeigh.Id,
-            //             RoleId = roleAdmin.Id
-            //         },
-            //         new Microsoft.AspNetCore.Identity.IdentityUserRole<string>(){ 
-            //             UserId = userCameron.Id,
-            //             RoleId = roleAdmin.Id
-            //         },
-            //         new Microsoft.AspNetCore.Identity.IdentityUserRole<string>(){ 
-            //             UserId = userTom.Id,
-            //             RoleId = roleAdmin.Id
-            //         }
-            //     );
-
-            //     context.SaveChanges();
-            // }
 
         }
 

@@ -2,8 +2,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
-using timelapse.api.Filters;
 using timelapse.api.Helpers;
+using timelapse.api.Services;
 using timelapse.core.models;
 using timelapse.infrastructure;
 
@@ -14,8 +14,9 @@ namespace timelapse.api{
     [Authorize]
     public class ImageController{
 
-        public ImageController(AppDbContext appDbContext, ILogger<ImageController> logger, IConfiguration configuration, IMemoryCache memoryCache){
+        public ImageController(AppDbContext appDbContext, ILogger<ImageController> logger, IConfiguration configuration, IMemoryCache memoryCache, AccessService access){
             _appDbContext = appDbContext;
+            _access = access;
             _logger = logger;
             _storageHelper = new StorageHelper(configuration, logger, memoryCache);
         }
@@ -23,6 +24,7 @@ namespace timelapse.api{
         private AppDbContext _appDbContext;
         private ILogger _logger;
         private StorageHelper _storageHelper;
+        private AccessService _access;
         
         // ESP32 devices upload here directly, identified by SerialNumber - no user login
         // involved, so this stays open regardless of the class-level [Authorize] above.
@@ -74,51 +76,28 @@ namespace timelapse.api{
             return image;
         }
 
-        // Return latest image for device as a JPEG - gated by its own ThirdPartyApiKeyAuth
-        // filter instead of the class-level [Authorize] (still lets a logged-in user
-        // through too, since that filter checks User.Identity.IsAuthenticated first).
-        [AllowAnonymous]
-        [HttpGet("Latest")]
-        [ThirdPartyApiKeyAuth]
-        public ActionResult GetLatest([FromQuery] int deviceId){
-            Device device = _appDbContext.Devices.FirstOrDefault(d => d.Id == deviceId);
-
-            if(device==null){
-                return new NotFoundResult();
-            }
-
-            Image image = _appDbContext.Images
-                .Where(i => i.DeviceId == device.Id)
-                .OrderByDescending(i => i.Timestamp)
-                .FirstOrDefault();
-
-            if(image==null){
-                return new NotFoundResult();
-            }
-
-            return new RedirectResult(image.BlobUri.ToString() + _storageHelper.SasToken);
-        }        
-
         // Needed by the React Event-creation flow to look up the image (and its
         // device) the user was viewing when they clicked "Create Event".
         [HttpGet("{id}")]
         public ActionResult<Image> GetImage(int id){
             var image = _appDbContext.Images.FirstOrDefault(i => i.Id == id);
 
-            if(image==null){
+            if(image==null || !_access.CanViewImage(image)){
                 return new NotFoundResult();
             }
 
             return image;
         }
 
+        // Device-level browsing (the camera's own page): every image the camera took, whatever
+        // site it was on - so only for the camera's owner team. Site users browse a viewpoint
+        // instead (SitesController).
         [HttpGet("GetImageAtOrAround")]
-        // [ThirdPartyApiKeyAuth]
         public ActionResult<Image> GetImageAtOrAround([FromQuery] int deviceId, DateTime timestamp, bool forwards){
             // Fowards == true - get at or after timestamp
             // Forwards == false - get at or before timestamp
             
-            Device device = _appDbContext.Devices.FirstOrDefault(d => d.Id == deviceId);
+            Device device = _access.FindVisibleDevice(deviceId);
 
             if(device==null){
                 return new NotFoundResult();
@@ -148,7 +127,7 @@ namespace timelapse.api{
 
         [HttpGet("GetImagesBetweenDates")]
         public ActionResult<IEnumerable<Image>> GetImagesBetweenDates([FromQuery] int deviceId, DateTime startDate, DateTime endDate){
-            Device device = _appDbContext.Devices.FirstOrDefault(d => d.Id == deviceId);
+            Device device = _access.FindVisibleDevice(deviceId);
 
             if(device==null){
                 return new NotFoundResult();
@@ -162,12 +141,13 @@ namespace timelapse.api{
             return images;
         }
 
-        // OPTION 1: Proxy endpoint - serves the image through the API (RECOMMENDED)
+        // The only way the UI loads image bytes: through here, so the access check applies. The
+        // blob container's SAS token covers every blob, so it must never reach a browser.
         [HttpGet("Proxy/{imageId}")]
         public async Task<IActionResult> ProxyImage(int imageId){
             var image = _appDbContext.Images.FirstOrDefault(i => i.Id == imageId);
             
-            if(image == null){
+            if(image == null || !_access.CanViewImage(image)){
                 return new NotFoundResult();
             }
 
@@ -185,12 +165,6 @@ namespace timelapse.api{
             var contentType = response.Content.Headers.ContentType?.ToString() ?? "image/jpeg";
             
             return new FileContentResult(imageBytes, contentType);
-        }
-
-        // OPTION 2: Get SAS token endpoint - client appends token to blob URLs
-        [HttpGet("SasToken")]
-        public ActionResult<string> GetSasToken(){
-            return _storageHelper.SasToken;
         }
     }
 }

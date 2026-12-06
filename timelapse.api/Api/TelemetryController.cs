@@ -13,19 +13,16 @@ namespace timelapse.api{
     [Authorize]
     public class TelemetryController{
 
-        public TelemetryController(AppDbContext appDbContext, ILogger<TelemetryController> logger){
+        public TelemetryController(AppDbContext appDbContext, ILogger<TelemetryController> logger, timelapse.api.Services.AccessService access){
             _appDbContext = appDbContext;
             _logger = logger;
+            _access = access;
         }
+
+        private timelapse.api.Services.AccessService _access;
 
         private AppDbContext _appDbContext;
         private ILogger _logger;
-
-        [HttpGet]
-        public ActionResult<IEnumerable<Telemetry>> Get(){
-            _logger.LogInformation("Get all TelemetryController");
-            return _appDbContext.Telemetry.ToList();
-        }
 
         // ESP32 devices upload here directly, identified by SerialNumber - no user login
         // involved, so this stays open regardless of the class-level [Authorize] above.
@@ -196,6 +193,10 @@ namespace timelapse.api{
         [HttpGet("GetTelemetryBetweenDates")]
         public ActionResult<IEnumerable<Telemetry>> GetTelemetryBetweenDates([FromQuery] int deviceId, DateTime startDate, DateTime endDate, bool aggregate = true){
             _logger.LogInformation($"Get latest telemetry between {startDate} and {endDate}");
+
+            if(_access.FindVisibleDevice(deviceId) == null){
+                return new NotFoundResult();
+            }
 
             List<Telemetry> telemetry = new List<Telemetry>();
 
