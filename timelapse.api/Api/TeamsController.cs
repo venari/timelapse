@@ -7,7 +7,7 @@ using timelapse.infrastructure;
 
 namespace timelapse.api{
 
-    // Teams and their projects. Member management (invites, roles) comes with the team admin UI.
+    // Teams and their projects. Members and invitations: TeamMembersController.
     [Route("api")]
     [ApiController]
     [Authorize]

@@ -6,6 +6,8 @@ The timelapse API's database model: PostgreSQL via EF Core (`timelapse.api/Infra
 erDiagram
     teams ||--o{ team_members : "has members"
     AspNetUsers ||--o{ team_members : "user_id"
+    teams ||--o{ team_invites : "pending invitations"
+    AspNetUsers |o--o{ team_invites : "invited_by_user_id"
     teams ||--o{ projects : "has"
     teams ||--o{ sites : "has"
     projects |o--o{ sites : "groups (optional)"
@@ -18,7 +20,7 @@ erDiagram
     devices ||--o{ telemetry : "reports"
     devices ||--o{ images : "captures"
     devices ||--o{ recorded_locations : "GPS fixes"
-    devices ||--o{ device_location : "installed at"
+    devices ||--o{ device_location : "legacy installed position"
     devices ||--o{ events : "has"
 
     images ||--o{ events : "start_image"
@@ -40,6 +42,18 @@ erDiagram
         string user_id PK, FK "AspNetUsers.Id"
         string role "Viewer | Member | Admin | Owner"
         datetime created_at
+    }
+    team_invites {
+        int id PK
+        int team_id FK
+        string email
+        string role "Viewer | Member | Admin | Owner"
+        string token_hash UK "SHA-256 of the emailed token"
+        string invited_by_user_id FK "nullable, SET NULL"
+        datetime created_at
+        datetime expires_at
+        datetime accepted_at "nullable"
+        datetime revoked_at "nullable"
     }
     projects {
         int id PK
@@ -189,13 +203,14 @@ erDiagram
 
 ## Notes
 
-- **Device is the hub.** Telemetry, images, GPS fixes (`recorded_locations`), installed positions (`device_location`) and events all hang off `devices`. Every FK is required and cascades on delete, so deleting a device removes all of its history.
+- **Device is the hub.** Telemetry, images, GPS fixes (`recorded_locations`), legacy installed positions (`device_location`) and events all hang off `devices`. Every FK is required and cascades on delete, so deleting a device removes all of its history.
 - **Tenancy:** Team → (optional) Project → Site → Viewpoint. Users join teams through `team_members` with a role (Viewer < Member < Admin < Owner). Identity role `Admin` = Venari staff, who see everything.
+- **Invitations (`team_invites`):** only for people without an account (existing accounts are added to `team_members` straight away). The emailed link carries a random token; only its SHA-256 is stored. An invite is pending while `accepted_at` and `revoked_at` are null and `expires_at` (14 days) hasn't passed; resending replaces the token. Accepting creates the account with its email confirmed. Accounts are no longer created any other way - the Identity Register page is gone.
 - **Sites, not devices, are what users browse.** A viewpoint (one camera position on a site, e.g. "North end") gets its imagery from `camera_assignments`: "device X was here from `start_time` until `end_time`", half-open `[start, end)`. Images stay keyed to the device that took them; a viewpoint's imagery is its cameras' images within their assignments, so swapping a camera or correcting an assignment's dates needs no data rewrite. Exclusion constraints (`btree_gist`) stop a device being in two places at once or a viewpoint having two cameras at once.
 - **Maintenance:** a device with no open assignment isn't on any site; its images show only on its own camera page.
 - **Ownership:** `devices.owner_team_id` is the team that owns the camera (sees its config, telemetry, logs). It can be assigned to another team's site (leasing); that team sees imagery only within the assignment.
 - **Users** come from ASP.NET Core Identity (`AspNetUsers`, `AppUser` has no extra fields). `team_members.user_id` has a real FK; the other user references (`events.created_by_user_id` / `last_edited_by_user_id`, `event_comment.user_id`, `camera_assignments.created_by_user_id`) are plain strings with **no database FK**. The other Identity tables (`AspNetRoles`, `AspNetUserRoles`, `AspNetUserClaims`, and so on) are left off the diagram.
-- **`recorded_locations` vs `device_location`:** `recorded_locations` holds GPS fixes the device reports itself (deduped per device in `TelemetryController.Post()`). `device_location` holds the installed position entered by a person, with heading, pitch and height. `Device.CurrentLocation` is the latest `device_location`. Since the teams/sites migration the installed position belongs on `viewpoints` (the migration copied each device's latest `device_location` there); `device_location` is legacy.
+- **`recorded_locations` vs `device_location`:** `recorded_locations` holds GPS fixes the device reports itself (deduped per device in `TelemetryController.Post()`). `device_location` held the installed position entered by a person, with heading, pitch and height. Since the teams/sites migration the position and direction belong on `viewpoints` (the migration copied each device's latest `device_location` there, and the site page sets them on a map). `device_location` is no longer written or read; it's kept only for its history.
 - **`telemetry.status`** stores the device's raw status JSON (PiJuice format on the Pi units, a different set of keys on the ESP32). Battery voltage and current, IO voltage, geo, WiFi/internet state and charge state are **computed properties** parsed from that JSON in `Telemetry.cs`. They are not columns.
 - **`unregistered_devices`** stands alone: these are serial numbers seen by the API that don't yet match a `devices` row.
 - **`event_comment`** comes from the abstract `Comment` / `EventComment` classes. EF finds it through `Event.Comments`; it has no `DbSet` of its own.

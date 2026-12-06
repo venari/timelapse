@@ -84,8 +84,7 @@ namespace timelapse.api{
                 LastAssignment = placements.GetValueOrDefault(d.Id).Last,
                 CanManage = _access.CanManageDevice(d),
                 LatestTelemetry = latestTelemetries.ContainsKey(d.Id) ? latestTelemetries[d.Id] : null,
-                LatestImage = latestImages.ContainsKey(d.Id) ? latestImages[d.Id] : null,
-                DeviceLocations = new List<DeviceLocation>()
+                LatestImage = latestImages.ContainsKey(d.Id) ? latestImages[d.Id] : null
             }).ToList();
 
             return result;
@@ -111,11 +110,6 @@ namespace timelapse.api{
                 .Where(i => i.DeviceId == id)
                 .OrderByDescending(i => i.Timestamp)
                 .FirstOrDefault();
-
-            // Get device locations
-            var deviceLocations = _appDbContext.Set<DeviceLocation>()
-                .Where(dl => dl.DeviceId == id)
-                .ToList();
 
             var canManage = _access.CanManageDevice(device);
             var placement = GetPlacements(new List<int> { id }).GetValueOrDefault(id);
@@ -181,8 +175,7 @@ namespace timelapse.api{
                 LastAssignment = placement.Last,
                 CanManage = canManage,
                 LatestTelemetry = latestTelemetry,
-                LatestImage = latestImage,
-                DeviceLocations = deviceLocations
+                LatestImage = latestImage
             };
 
             return result;
@@ -216,9 +209,7 @@ namespace timelapse.api{
         public async Task<ActionResult<object>> UpdateDevice(int id, [FromBody] DeviceUpdateRequest request){
             _logger.LogInformation($"Update device {id}");
 
-            var device = _appDbContext.Devices
-                .Include(d => d.DeviceLocations)
-                .FirstOrDefault(d => d.Id == id);
+            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
 
             if(device == null || !_access.CanViewDevice(device)){
                 return new NotFoundResult();

@@ -124,6 +124,24 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+// AddDefaultIdentity ships built-in versions of these pages, and deleting our scaffolded copies
+// just brings the built-in ones back - including an open, anonymous Register page. Accounts are
+// only created by accepting a team invitation (TeamMembersController), and there are no external
+// login providers, so refuse them outright.
+string[] disabledIdentityPages = {
+    "/Identity/Account/Register",
+    "/Identity/Account/RegisterConfirmation",
+    "/Identity/Account/ExternalLogin",
+    "/Identity/Account/Manage/ExternalLogins",
+};
+app.Use(async (context, next) => {
+    if (disabledIdentityPages.Any(p => context.Request.Path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase))) {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    await next();
+});
+
 app.UseStaticFiles();
 
 app.UseCors("AllowReactApp");

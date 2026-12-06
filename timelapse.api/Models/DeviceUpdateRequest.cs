@@ -47,18 +47,5 @@ namespace timelapse.api{
         // Over-the-air update target: null leaves it unchanged, 0 clears it (no update), any other
         // value is a Firmware id - see FirmwareService.SetTarget.
         public int? TargetFirmwareId {get; set;}
-
-        public DeviceLocationUpdateRequest? Location {get; set;}
-    }
-
-    public class DeviceLocationUpdateRequest
-    {
-        public bool LocationMoved {get; set;}
-        public string? Description {get; set;}
-        public double? Latitude {get; set;}
-        public double? Longitude {get; set;}
-        public int? Heading {get; set;}
-        public int? Pitch {get; set;}
-        public int? HeightMM {get; set;}
     }
 }

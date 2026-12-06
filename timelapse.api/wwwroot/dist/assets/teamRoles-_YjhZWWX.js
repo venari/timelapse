@@ -1,0 +1,1 @@
+var e={Viewer:`See the sites, images and events`,Member:`See the sites, images and events, and record events`,Admin:`Everything a member can, plus manage sites, cameras, viewers and members`,Owner:`Everything, including managing admins and owners and the team settings`},t=[`Viewer`,`Member`,`Admin`,`Owner`];export{e as n,t};

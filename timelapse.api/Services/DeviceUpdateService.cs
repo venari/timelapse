@@ -23,20 +23,6 @@ public class DeviceUpdateService
     public DeviceUpdateResult ApplyUpdate(Device device, DeviceUpdateRequest request)
     {
         var result = new DeviceUpdateResult();
-        var loc = request.Location;
-
-        if (loc != null)
-        {
-            if (loc.Latitude.HasValue != loc.Longitude.HasValue)
-            {
-                result.Errors["Location"] = "Latitude and Longitude must both be provided together";
-            }
-            else if (loc.Latitude.HasValue && string.IsNullOrEmpty(loc.Description))
-            {
-                result.Errors["Location.Description"] = "Location Description is required";
-            }
-        }
-
         var wifiEnabled = request.WifiEnabled ?? device.WifiEnabled;
         var cellularEnabled = request.CellularEnabled ?? device.CellularEnabled;
         var wifiSsid = request.WifiSsid ?? device.WifiSsid ?? "";
@@ -121,25 +107,6 @@ public class DeviceUpdateService
         if (request.AllowFirmwareOverCellular.HasValue)
         {
             device.AllowFirmwareOverCellular = request.AllowFirmwareOverCellular.Value;
-        }
-
-        if (loc?.Latitude != null && loc.Longitude != null)
-        {
-            var deviceLocation = device.CurrentLocation;
-
-            if (deviceLocation == null || loc.LocationMoved)
-            {
-                deviceLocation = new DeviceLocation();
-                device.DeviceLocations.Add(deviceLocation);
-            }
-
-            deviceLocation.Latitude = loc.Latitude.Value;
-            deviceLocation.Longitude = loc.Longitude.Value;
-            deviceLocation.Heading = loc.Heading;
-            deviceLocation.Pitch = loc.Pitch;
-            deviceLocation.HeightMM = loc.HeightMM;
-            deviceLocation.Timestamp = DateTime.UtcNow;
-            deviceLocation.Description = loc.Description;
         }
 
         result.Success = true;

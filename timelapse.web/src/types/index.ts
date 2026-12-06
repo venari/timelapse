@@ -62,7 +62,6 @@ export interface Device {
   firmwareUpdateStatusAt?: string | null;
   latestTelemetry?: Telemetry;
   latestImage?: Image;
-  deviceLocations?: DeviceLocation[];
   // Teams/sites. ownerTeam = who owns the camera. currentAssignment = where it is now (null = in
   // maintenance; then lastAssignment = where it was last). Site/viewpoint fields are null when
   // the site belongs to a team the user isn't in (e.g. a camera leased out to a customer).
@@ -279,36 +278,14 @@ export interface Image {
   deviceId: number;
 }
 
-export interface DeviceLocation {
-  id: number;
-  deviceId: number;
-  latitude: number;
-  longitude: number;
-  timestamp: string;
-  heading?: number | null;
-  pitch?: number | null;
-  heightMM?: number | null;
-  description?: string | null;
-}
-
-// A raw GPS fix reported by the device (see timelapse.core's RecordedLocation) - distinct from
-// DeviceLocation, which is the curated location a technician has confirmed for the device.
+// A raw GPS fix reported by the device (see timelapse.core's RecordedLocation). A camera's
+// confirmed position and direction live on the site Viewpoint it's assigned to.
 export interface RecordedLocation {
   id: number;
   deviceId: number;
   latitude: number;
   longitude: number;
   timestamp: string;
-}
-
-export interface DeviceLocationUpdateRequest {
-  locationMoved: boolean;
-  description?: string | null;
-  latitude?: number | null;
-  longitude?: number | null;
-  heading?: number | null;
-  pitch?: number | null;
-  heightMM?: number | null;
 }
 
 export interface DeviceUpdateRequest {
@@ -344,7 +321,6 @@ export interface DeviceUpdateRequest {
   allowFirmwareOverCellular?: boolean;
   // null/undefined = unchanged, 0 = no update, otherwise a Firmware id.
   targetFirmwareId?: number | null;
-  location?: DeviceLocationUpdateRequest | null;
 }
 
 export interface DeviceRef {

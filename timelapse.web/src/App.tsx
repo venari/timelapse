@@ -1,23 +1,28 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Layout } from '@/components/Layout';
+import { PageLoading } from '@/components/PageLoading';
 import { Dashboard } from '@/pages/Dashboard';
-import { ImageView } from '@/pages/ImageView';
-import { TelemetryGraph } from '@/pages/TelemetryGraph';
-import { LogViewer } from '@/pages/LogViewer';
-import { DeviceEdit } from '@/pages/DeviceEdit';
 import { Login } from '@/pages/Login';
-import { Locate } from '@/pages/Locate';
-import { EventsIndex } from '@/pages/EventsIndex';
-import { EventCreate } from '@/pages/EventCreate';
-import { EventDetail } from '@/pages/EventDetail';
-import { EventEdit } from '@/pages/EventEdit';
-import { Firmware } from '@/pages/Firmware';
-import { Cameras } from '@/pages/Cameras';
-import { SiteView } from '@/pages/SiteView';
-import { Teams } from '@/pages/Teams';
-import { TeamView } from '@/pages/TeamView';
-import { AcceptInvite } from '@/pages/AcceptInvite';
+
+// Pages load on first visit, so the sign-in page and dashboard don't wait for charts, maps
+// and the rest. Named exports, hence the .then().
+const ImageView = lazy(() => import('@/pages/ImageView').then((m) => ({ default: m.ImageView })));
+const TelemetryGraph = lazy(() => import('@/pages/TelemetryGraph').then((m) => ({ default: m.TelemetryGraph })));
+const LogViewer = lazy(() => import('@/pages/LogViewer').then((m) => ({ default: m.LogViewer })));
+const DeviceEdit = lazy(() => import('@/pages/DeviceEdit').then((m) => ({ default: m.DeviceEdit })));
+const Locate = lazy(() => import('@/pages/Locate').then((m) => ({ default: m.Locate })));
+const EventsIndex = lazy(() => import('@/pages/EventsIndex').then((m) => ({ default: m.EventsIndex })));
+const EventCreate = lazy(() => import('@/pages/EventCreate').then((m) => ({ default: m.EventCreate })));
+const EventDetail = lazy(() => import('@/pages/EventDetail').then((m) => ({ default: m.EventDetail })));
+const EventEdit = lazy(() => import('@/pages/EventEdit').then((m) => ({ default: m.EventEdit })));
+const Firmware = lazy(() => import('@/pages/Firmware').then((m) => ({ default: m.Firmware })));
+const Cameras = lazy(() => import('@/pages/Cameras').then((m) => ({ default: m.Cameras })));
+const SiteView = lazy(() => import('@/pages/SiteView').then((m) => ({ default: m.SiteView })));
+const Teams = lazy(() => import('@/pages/Teams').then((m) => ({ default: m.Teams })));
+const TeamView = lazy(() => import('@/pages/TeamView').then((m) => ({ default: m.TeamView })));
+const AcceptInvite = lazy(() => import('@/pages/AcceptInvite').then((m) => ({ default: m.AcceptInvite })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -34,8 +39,22 @@ function App() {
       <Router>
         <Routes>
           <Route path="/login" element={<Login />} />
-          <Route path="/invite/:token" element={<AcceptInvite />} />
-          <Route path="/locate" element={<Locate />} />
+          <Route
+            path="/invite/:token"
+            element={
+              <Suspense fallback={<PageLoading />}>
+                <AcceptInvite />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/locate"
+            element={
+              <Suspense fallback={<PageLoading />}>
+                <Locate />
+              </Suspense>
+            }
+          />
           <Route element={<Layout />}>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<Dashboard />} />
