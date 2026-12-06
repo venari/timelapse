@@ -1,4 +1,5 @@
 using timelapse.core.models;
+using timelapse.infrastructure;
 
 namespace timelapse.api.Services;
 
@@ -8,16 +9,17 @@ public class DeviceUpdateResult
     public Dictionary<string, string> Errors { get; } = new();
 }
 
-// Single source of truth for applying a device settings/camera-config/location edit.
-// Used by both the legacy DeviceEdit Razor page and the PUT /api/Devices/{id} endpoint
-// so the two can't drift out of sync with each other.
+// Applies a device settings/camera-config/network edit (PUT /api/Devices/{id}). Changes are
+// tracked on the request's DbContext; the caller saves.
 public class DeviceUpdateService
 {
     private readonly FirmwareService _firmwareService;
+    private readonly AppDbContext _db;
 
-    public DeviceUpdateService(FirmwareService firmwareService)
+    public DeviceUpdateService(FirmwareService firmwareService, AppDbContext db)
     {
         _firmwareService = firmwareService;
+        _db = db;
     }
 
     public DeviceUpdateResult ApplyUpdate(Device device, DeviceUpdateRequest request)
@@ -89,6 +91,7 @@ public class DeviceUpdateService
         device.PowerOff = request.PowerOff;
         device.Service = request.Service;
         device.WideAngle = request.WideAngle;
+        var retiring = request.Retired && !device.Retired;
         device.Retired = request.Retired;
         device.SleepDuringNight = request.SleepDuringNight;
         device.DaytimeStartsAtH = request.DaytimeStartsAtH;
@@ -107,6 +110,18 @@ public class DeviceUpdateService
         if (request.AllowFirmwareOverCellular.HasValue)
         {
             device.AllowFirmwareOverCellular = request.AllowFirmwareOverCellular.Value;
+        }
+
+        // A retired camera is off whatever site it was on, from now - otherwise the site would go
+        // on showing it as the current camera (and it would vanish from every camera list).
+        if (retiring && result.Errors.Count == 0)
+        {
+            var now = DateTime.UtcNow;
+            foreach (var open in _db.CameraAssignments.Where(a => a.DeviceId == device.Id && a.EndTime == null && a.StartTime < now))
+            {
+                open.EndTime = now;
+                open.EndReason = "Camera retired";
+            }
         }
 
         result.Success = true;

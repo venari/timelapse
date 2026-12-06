@@ -4,10 +4,10 @@ import { Battery, Thermometer, HardDrive, Camera, Pencil, ScrollText, Radio } fr
 import type { Device } from '@/types';
 import { formatDistanceToNow } from 'date-fns';
 import { Link } from 'react-router-dom';
-import { getImageUrl } from '@/lib/imageUtils';
 import { AdhocCaptureButton } from './AdhocCaptureButton';
 import { SetupApButton } from './SetupApButton';
 import { PlacementLine } from './PlacementLine';
+import { ImageThumb } from './ImageThumb';
 
 interface DeviceCardProps {
   device: Device;
@@ -68,7 +68,7 @@ export function DeviceCard({ device }: DeviceCardProps) {
             <CardDescription>{device.serialNumber}</CardDescription>
             <LastSeen lastSeenAt={device.lastSeenAt} />
             <PlacementLine device={device} />
-            {device.canManage && (
+            {device.canManage && !device.retired && (
               <div className="mt-2 flex flex-col items-start gap-2">
                 <AdhocCaptureButton
                   deviceId={device.id}
@@ -110,11 +110,7 @@ export function DeviceCard({ device }: DeviceCardProps) {
             {image ? (
               <Link to={`/image-view/${device.id}`}>
                 <div className="aspect-video bg-muted rounded-md overflow-hidden cursor-pointer hover:opacity-80 transition-opacity">
-                  <img
-                    src={getImageUrl(image.id)}
-                    alt={`Latest from ${device.name}`}
-                    className="w-full h-full object-cover"
-                  />
+                  <ImageThumb imageId={image.id} alt={`Latest from ${device.name}`} />
                 </div>
                 <p className="text-xs text-muted-foreground mt-1">
                   {formatDistanceToNow(new Date(image.timestamp), { addSuffix: true })}

@@ -5,15 +5,16 @@ import { DeviceCard } from '@/components/DeviceCard';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Loader2 } from 'lucide-react';
 
-type Filter = 'all' | 'onSite' | 'maintenance';
+type Filter = 'all' | 'onSite' | 'maintenance' | 'retired';
 
 // The hardware view: every camera the user's teams own (Venari staff: all), with its status and
-// where it is. Customers browse sites (the dashboard) instead.
+// where it is. Customers browse sites (the dashboard) instead. Retired cameras get their own tab
+// and are left out of the others.
 export function Cameras() {
   const [filter, setFilter] = useState<Filter>('all');
   const { data: devices, isLoading, error } = useQuery({
-    queryKey: ['devices'],
-    queryFn: api.getDevices,
+    queryKey: ['devices', 'withRetired'],
+    queryFn: () => api.getDevices(true),
     refetchInterval: 30000, // Refetch every 30 seconds for real-time updates
   });
 
@@ -36,10 +37,12 @@ export function Cameras() {
     );
   }
 
-  const all = devices ?? [];
-  const shown = all.filter((d) =>
-    filter === 'all' ? true : filter === 'onSite' ? !!d.currentAssignment : !d.currentAssignment
-  );
+  const retired = (devices ?? []).filter((d) => d.retired);
+  const all = (devices ?? []).filter((d) => !d.retired);
+  const shown =
+    filter === 'retired'
+      ? retired
+      : all.filter((d) => (filter === 'all' ? true : filter === 'onSite' ? !!d.currentAssignment : !d.currentAssignment));
   const maintenanceCount = all.filter((d) => !d.currentAssignment).length;
 
   return (
@@ -54,6 +57,7 @@ export function Cameras() {
             <TabsTrigger value="all">All ({all.length})</TabsTrigger>
             <TabsTrigger value="onSite">On a site ({all.length - maintenanceCount})</TabsTrigger>
             <TabsTrigger value="maintenance">In maintenance ({maintenanceCount})</TabsTrigger>
+            {retired.length > 0 && <TabsTrigger value="retired">Retired ({retired.length})</TabsTrigger>}
           </TabsList>
         </Tabs>
       </div>

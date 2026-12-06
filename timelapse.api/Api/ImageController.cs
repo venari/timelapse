@@ -121,8 +121,6 @@ namespace timelapse.api{
             }
 
             return image;
-
-            // return new RedirectResult(image.BlobUri.ToString() + _storageHelper.SasToken);
         }
 
         [HttpGet("GetImagesBetweenDates")]
@@ -151,20 +149,11 @@ namespace timelapse.api{
                 return new NotFoundResult();
             }
 
-            // Get the image from blob storage with SAS token
-            var imageUrl = image.BlobUri + _storageHelper.SasToken;
-            
-            using var httpClient = new HttpClient();
-            var response = await httpClient.GetAsync(imageUrl);
-            
-            if (!response.IsSuccessStatusCode){
-                return new StatusCodeResult((int)response.StatusCode);
+            var blob = image.BlobUri == null ? null : await _storageHelper.OpenBlobAsync(image.BlobUri);
+            if(blob == null){
+                return new NotFoundResult();
             }
-
-            var imageBytes = await response.Content.ReadAsByteArrayAsync();
-            var contentType = response.Content.Headers.ContentType?.ToString() ?? "image/jpeg";
-            
-            return new FileContentResult(imageBytes, contentType);
+            return new FileStreamResult(blob.Value.Content, blob.Value.ContentType);
         }
     }
 }

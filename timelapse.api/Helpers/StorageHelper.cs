@@ -140,27 +140,36 @@ namespace timelapse.api.Helpers
             }
         }
 
-        public Uri GenerateSasUri(){
+        // Opens a blob by its full URI, in any container of this storage account. Images have
+        // lived in several containers over time ("timelapse" until Oct 2024, now the configured
+        // one), and a container-scoped SAS only reaches one of them - the account credentials in
+        // the connection string reach all. Refuses blobs in any other account. Null if missing.
+        public async Task<(Stream Content, string ContentType)?> OpenBlobAsync(Uri blobUri){
+            blobServiceClient ??= new Azure.Storage.Blobs.BlobServiceClient(azureStorageConnectionString);
+            if(!string.Equals(blobUri.Host, blobServiceClient.Uri.Host, StringComparison.OrdinalIgnoreCase)){
+                _logger.LogWarning($"Refusing to open blob outside this storage account: {blobUri.Host}");
+                return null;
+            }
+            var parts = blobUri.AbsolutePath.TrimStart('/').Split('/', 2);
+            if(parts.Length != 2 || parts[0] == "" || parts[1] == ""){
+                return null;
+            }
+            var blob = blobServiceClient
+                .GetBlobContainerClient(Uri.UnescapeDataString(parts[0]))
+                .GetBlobClient(Uri.UnescapeDataString(parts[1]));
             try{
-
-                Uri sasUri;
-                if(!_memoryCache.TryGetValue("SasUri", out sasUri)){
-                    sasUri = blobContainerClient.GenerateSasUri(Azure.Storage.Sas.BlobContainerSasPermissions.Read, DateTimeOffset.UtcNow.AddHours(48));
-                    _memoryCache.Set("SasUri", sasUri, TimeSpan.FromHours(48));
-                } 
-
-                return sasUri;
+                var download = await blob.DownloadStreamingAsync();
+                // Uploads never set a content type, so blobs come back as octet-stream.
+                var contentType = download.Value.Details.ContentType;
+                if(string.IsNullOrEmpty(contentType) || contentType == "application/octet-stream"){
+                    contentType = "image/jpeg";
+                }
+                return (download.Value.Content, contentType);
             }
-            catch(Exception ex){
-                _logger.LogError($"Error trying to GenerateSasUri");
-                _logger.LogError(ex.ToString());
-                throw;
-            }
-        }
-
-        public string SasToken{
-            get{
-                return GenerateSasUri().Query;
+            catch(Azure.RequestFailedException ex) when (ex.Status == 404){
+                // ContainerNotFound vs BlobNotFound tells a deleted container from a missing file.
+                _logger.LogWarning($"Blob not found ({ex.ErrorCode}): {blobUri}");
+                return null;
             }
         }
     }

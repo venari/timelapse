@@ -58,7 +58,7 @@ export function ImageView() {
           <p className="text-muted-foreground">Camera feed - every image this camera has taken</p>
           <PlacementLine device={device} />
         </div>
-        {device.canManage && (
+        {device.canManage && !device.retired && (
           <div className="flex flex-col items-end gap-2">
             <AdhocCaptureButton
               deviceId={device.id}

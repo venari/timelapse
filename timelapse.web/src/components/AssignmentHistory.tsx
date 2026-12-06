@@ -21,7 +21,8 @@ interface Props {
 export function AssignmentHistory({ assignments, canManage, onChanged }: Props) {
   const [editing, setEditing] = useState<number | null>(null);
   // Only link cameras the user can open (a leased-in camera's own page belongs to its owner team).
-  const { data: devices } = useQuery({ queryKey: ['devices'], queryFn: api.getDevices });
+  // Retired ones included - history is where you'd go looking for them.
+  const { data: devices } = useQuery({ queryKey: ['devices', 'withRetired'], queryFn: () => api.getDevices(true) });
   const visibleDeviceIds = new Set((devices ?? []).map((d) => d.id));
   const rows = [...assignments].sort((a, b) => b.startTime.localeCompare(a.startTime));
 

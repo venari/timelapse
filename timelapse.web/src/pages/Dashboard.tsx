@@ -25,7 +25,7 @@ export function Dashboard() {
     refetchInterval: 60000,
   });
   // Cameras the user's teams own - only used for the "not on a site" list.
-  const { data: devices } = useQuery({ queryKey: ['devices'], queryFn: api.getDevices, refetchInterval: 60000 });
+  const { data: devices } = useQuery({ queryKey: ['devices'], queryFn: () => api.getDevices(), refetchInterval: 60000 });
 
   const canCreate = !!user && (user.isStaff || manageableTeamIds(user).length > 0);
   const inMaintenance = (devices ?? []).filter((d) => !d.currentAssignment);

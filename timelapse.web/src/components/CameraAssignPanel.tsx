@@ -14,7 +14,7 @@ import { selectClass, fromLocalInput } from '@/lib/siteUi';
 export function CameraAssignPanel({ viewpoint, onChanged }: { viewpoint: Viewpoint; onChanged: () => void }) {
   const queryClient = useQueryClient();
   const current = viewpoint.currentCamera;
-  const { data: devices } = useQuery({ queryKey: ['devices'], queryFn: api.getDevices });
+  const { data: devices } = useQuery({ queryKey: ['devices'], queryFn: () => api.getDevices() });
   const candidates = (devices ?? []).filter((d) => d.id !== current?.deviceId && d.canManage);
 
   const [deviceId, setDeviceId] = useState<number | null>(null);

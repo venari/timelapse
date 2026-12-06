@@ -96,10 +96,9 @@ export const api = {
   },
 
   // Devices
-  async getDevices(): Promise<Device[]> {
-    // Note: This endpoint might not exist in the current backend
-    // You may need to add it or fetch from a different endpoint
-    const response = await apiClient.get<Device[]>('/api/Devices');
+  // Retired cameras are left out unless includeRetired.
+  async getDevices(includeRetired = false): Promise<Device[]> {
+    const response = await apiClient.get<Device[]>(`/api/Devices${includeRetired ? '?includeRetired=true' : ''}`);
     return response.data;
   },
 

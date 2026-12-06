@@ -26,12 +26,14 @@ namespace timelapse.api{
         private ILogger _logger;
         private DeviceUpdateService _deviceUpdateService;
 
+        // Retired cameras are left out unless asked for (the Cameras page's "Retired" tab). Still
+        // scoped: only cameras the user could open by id anyway.
         [HttpGet]
-        public ActionResult<IEnumerable<object>> GetDevices(){
+        public ActionResult<IEnumerable<object>> GetDevices([FromQuery] bool includeRetired = false){
             _logger.LogInformation("Get all devices");
             var devices = _access.VisibleDevices(_appDbContext.Devices)
                 .Include(d => d.OwnerTeam)
-                .Where(d => !d.Retired)
+                .Where(d => includeRetired || !d.Retired)
                 .ToList();
             var deviceIds = devices.Select(d => d.Id).ToList();
             var placements = GetPlacements(deviceIds);
@@ -47,13 +49,19 @@ namespace timelapse.api{
                 .Select(g => g.OrderByDescending(t => t.Timestamp).First())
                 .ToDictionary(t => t.DeviceId);
 
-            // Get latest image per device (only from last 7 days)
-            var latestImages = _appDbContext.Images
-                .Where(i => deviceIds.Contains(i.DeviceId) && i.Timestamp >= recentCutoff)
-                .ToList()
-                .GroupBy(i => i.DeviceId)
-                .Select(g => g.OrderByDescending(i => i.Timestamp).First())
-                .ToDictionary(i => i.DeviceId);
+            // Latest image per device, however old (retired cameras' last images matter too). One
+            // query per device on the (device_id, timestamp) index - cheap, unlike pulling a week
+            // of images and grouping them in memory.
+            var latestImages = new Dictionary<int, Image>();
+            foreach(var deviceId in deviceIds){
+                var image = _appDbContext.Images
+                    .Where(i => i.DeviceId == deviceId)
+                    .OrderByDescending(i => i.Timestamp)
+                    .FirstOrDefault();
+                if(image != null){
+                    latestImages[deviceId] = image;
+                }
+            }
 
             // Build result
             var result = devices.Select(d => new {

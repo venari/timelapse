@@ -4,7 +4,7 @@ import { Battery, Camera, Wrench } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { LastSeen } from '@/components/DeviceCard';
-import { getImageUrl } from '@/lib/imageUtils';
+import { ImageThumb } from '@/components/ImageThumb';
 import type { Site, Viewpoint } from '@/types';
 import { batteryColor, showViewpointNames } from '@/lib/siteUi';
 
@@ -18,7 +18,7 @@ function ViewpointTile({ site, viewpoint, labelled }: { site: Site; viewpoint: V
       <Link to={link}>
         <div className="aspect-video bg-muted rounded-md overflow-hidden hover:opacity-80 transition-opacity flex items-center justify-center">
           {image ? (
-            <img src={getImageUrl(image.id)} alt={`Latest from ${site.name}`} className="w-full h-full object-cover" />
+            <ImageThumb imageId={image.id} alt={`Latest from ${site.name}`} />
           ) : (
             <p className="text-sm text-muted-foreground">No images yet</p>
           )}
