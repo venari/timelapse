@@ -270,8 +270,15 @@ public class Device
     //     }
     // }
     
+    // The team that owns this camera - sees its config, telemetry, logs and all its images. Null =
+    // not yet given to a team (e.g. a new board that just registered); only Venari staff see it.
+    // Which site it's on (if any) is CameraAssignments, which can be another team's site.
     [System.Text.Json.Serialization.JsonIgnore]
-    public List<DeviceProjectContract> DeviceProjectContracts { get; } = new List<DeviceProjectContract>();
+    public int? OwnerTeamId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Team? OwnerTeam { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<CameraAssignment> CameraAssignments { get; } = new List<CameraAssignment>();
 
     [System.Text.Json.Serialization.JsonIgnore]
     public List<DeviceLocation> DeviceLocations { get; } = new List<DeviceLocation>();

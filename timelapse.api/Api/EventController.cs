@@ -1,3 +1,4 @@
+using timelapse.api.Helpers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -115,6 +116,7 @@ namespace timelapse.api{
             var newEvent = new Event();
             newEvent.LastEditedByUserId = newEvent.CreatedByUserId = user.Id;
             newEvent.DeviceId = image.DeviceId;
+            newEvent.ViewpointId = _appDbContext.ViewpointIdAt(image.DeviceId, request.StartTime);
             newEvent.StartTime = request.StartTime;
             newEvent.EndTime = request.EndTime;
             newEvent.Description = request.Description;

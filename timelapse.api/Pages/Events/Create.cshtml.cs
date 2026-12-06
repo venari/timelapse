@@ -197,6 +197,7 @@ public class CreateModel : PageModel
         Event newEvent = new Event();
         newEvent.LastEditedByUserId = newEvent.CreatedByUserId = user.Id;
         newEvent.DeviceId = device.Id;
+        newEvent.ViewpointId = _appDbContext.ViewpointIdAt(device.Id, StartTimeUTC);
         newEvent.StartTime = StartTimeUTC;
         newEvent.EndTime = EndTimeUTC;
         newEvent.Description = Description;

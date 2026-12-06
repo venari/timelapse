@@ -28,10 +28,12 @@ namespace timelapse.infrastructure
         public DbSet<UnregisteredDevice> UnregisteredDevices { get; set; }
         public DbSet<Telemetry> Telemetry { get; set; }
         public DbSet<Image> Images { get; set; }
+        public DbSet<Team> Teams { get; set; }
+        public DbSet<TeamMember> TeamMembers { get; set; }
         public DbSet<Project> Projects { get; set; }
-        public DbSet<DeviceProjectContract> DeviceProjectContracts { get; set; }
-        public DbSet<Organisation> Organisations { get; set; }
-        public DbSet<OrganisationUserJoinEntry> OrganisationUserJoinEntry { get; set; } // DEVDO refactor code to change ORganisationUserJoinEntry to OrganisationUserJoinEntries
+        public DbSet<Site> Sites { get; set; }
+        public DbSet<Viewpoint> Viewpoints { get; set; }
+        public DbSet<CameraAssignment> CameraAssignments { get; set; }
 
         public DbSet<Event> Events { get; set; }
         public DbSet<EventType> EventTypes { get; set; }
@@ -47,10 +49,12 @@ namespace timelapse.infrastructure
             modelBuilder.Entity<UnregisteredDevice>().ToTable("unregistered_devices");
             modelBuilder.Entity<Telemetry>().ToTable("telemetry");
             modelBuilder.Entity<Image>().ToTable("images");
+            modelBuilder.Entity<Team>().ToTable("teams");
+            modelBuilder.Entity<TeamMember>().ToTable("team_members");
             modelBuilder.Entity<Project>().ToTable("projects");
-            modelBuilder.Entity<DeviceProjectContract>().ToTable("device_project_contracts");
-            modelBuilder.Entity<Organisation>().ToTable("organisations");
-            modelBuilder.Entity<OrganisationUserJoinEntry>().ToTable("organisation_user_join_entry");
+            modelBuilder.Entity<Site>().ToTable("sites");
+            modelBuilder.Entity<Viewpoint>().ToTable("viewpoints");
+            modelBuilder.Entity<CameraAssignment>().ToTable("camera_assignments");
             modelBuilder.Entity<Event>().ToTable("events");
             modelBuilder.Entity<EventType>().ToTable("event_types");
             modelBuilder.Entity<RecordedLocation>().ToTable("recorded_locations");
@@ -69,6 +73,61 @@ namespace timelapse.infrastructure
                 .HasForeignKey(d => d.TargetFirmwareId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            // --- Teams, sites and camera assignments ---
+
+            modelBuilder.Entity<TeamMember>()
+                .HasKey(m => new { m.TeamId, m.UserId });
+            modelBuilder.Entity<TeamMember>()
+                .HasOne<AppUser>()
+                .WithMany()
+                .HasForeignKey(m => m.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            modelBuilder.Entity<TeamMember>()
+                .HasIndex(m => m.UserId);
+            // Stored as text so the database reads sensibly and reordering the enum is harmless.
+            modelBuilder.Entity<TeamMember>()
+                .Property(m => m.Role)
+                .HasConversion<string>();
+
+            // Restrict throughout: deleting a team, site or viewpoint that still has history
+            // should fail rather than quietly take imagery links and events with it - archive
+            // instead.
+            modelBuilder.Entity<Project>()
+                .HasOne(p => p.Team).WithMany(t => t.Projects)
+                .OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<Site>()
+                .HasOne(s => s.Team).WithMany(t => t.Sites)
+                .OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<Site>()
+                .HasOne(s => s.Project).WithMany(p => p.Sites)
+                .OnDelete(DeleteBehavior.SetNull);
+            modelBuilder.Entity<Viewpoint>()
+                .HasOne(v => v.Site).WithMany(s => s.Viewpoints)
+                .OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<CameraAssignment>()
+                .HasOne(a => a.Viewpoint).WithMany(v => v.CameraAssignments)
+                .OnDelete(DeleteBehavior.Restrict);
+            // Deleting a device already cascades to its images, so its assignments go too.
+            modelBuilder.Entity<CameraAssignment>()
+                .HasOne(a => a.Device).WithMany(d => d.CameraAssignments)
+                .OnDelete(DeleteBehavior.Cascade);
+            modelBuilder.Entity<CameraAssignment>()
+                .HasIndex(a => new { a.DeviceId, a.StartTime });
+            modelBuilder.Entity<CameraAssignment>()
+                .HasIndex(a => new { a.ViewpointId, a.StartTime });
+            // The no-overlap exclusion constraints and EndTime > StartTime check are raw SQL in
+            // the AddTeamsAndSites migration - EF can't model them.
+
+            modelBuilder.Entity<Device>()
+                .HasOne(d => d.OwnerTeam).WithMany(t => t.Devices)
+                .HasForeignKey(d => d.OwnerTeamId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            modelBuilder.Entity<Event>()
+                .HasOne(e => e.Viewpoint).WithMany(v => v.Events)
+                .HasForeignKey(e => e.ViewpointId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             modelBuilder.Entity<Event>()
                 .HasMany(e => e.EventTypes)
                 .WithMany(e => e.Events);
@@ -78,6 +137,10 @@ namespace timelapse.infrastructure
 
             modelBuilder.Entity<Image>()
                 .HasIndex(e => e.Timestamp);
+
+            // Viewpoint imagery is "this device's images between these times" per assignment.
+            modelBuilder.Entity<Image>()
+                .HasIndex(e => new { e.DeviceId, e.Timestamp });
 
             // Backs both TelemetryController.Post()'s dedupe lookup (latest fix per device) and
             // DevicesController's "last N days" listing.

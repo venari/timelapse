@@ -13,7 +13,6 @@ namespace timelapse.api.Data
     public static class DbInitializer
     {
         public const string RoleName_Admin = "Admin";
-        public const string RoleName_OrganisationAdmin = "OrganisationAdmin";
 
         public static void Initialize(AppDbContext context, UserManager<AppUser> userManager, RoleManager<IdentityRole> roleManager)
         {
@@ -21,7 +20,6 @@ namespace timelapse.api.Data
 
             // Create roles first
             CreateRoleIfNotExists(roleManager, RoleName_Admin);
-            CreateRoleIfNotExists(roleManager, RoleName_OrganisationAdmin);
 
             // Create admin user with password
             CreateUserIfNotExists(userManager, "admin@enviroeyes", "admin@enviroeyes", "Enviroeyes123!", RoleName_Admin);
