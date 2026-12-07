@@ -6,6 +6,7 @@ import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
 import { SetupApButton } from '@/components/SetupApButton';
 import { PlacementLine } from '@/components/PlacementLine';
 import { LocationHistoryCard } from '@/components/LocationHistoryCard';
+import { timelineSchedule } from '@/lib/siteUi';
 import { Loader2 } from 'lucide-react';
 
 // A camera's own feed - every image it has taken, whichever site it was on. For the camera's
@@ -38,18 +39,7 @@ export function ImageView() {
     );
   }
 
-  // Overnight sleep schedule, so those gaps read as expected rather than outages.
-  const night =
-    device.sleepDuringNight && device.daytimeStartsAtH != null && device.daytimeEndsAtH != null
-      ? {
-          startHour: device.daytimeStartsAtH,
-          endHour: device.daytimeEndsAtH,
-          utcOffsetMinutes: device.utcOffsetMinutes ?? 0,
-        }
-      : undefined;
-
-  // Flag daytime gaps that span more than a few missed capture intervals.
-  const gapThresholdMs = Math.max((device.cameraIntervalS ?? 60) * 5, 15 * 60) * 1000;
+  const { night, gapThresholdMs } = timelineSchedule(device);
 
   return (
     <div className="container mx-auto py-8 px-4">

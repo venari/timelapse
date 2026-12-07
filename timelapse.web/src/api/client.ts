@@ -190,17 +190,6 @@ export const api = {
     return response.data;
   },
 
-  async getImageAtOrAround(
-    deviceId: number,
-    timestamp: string,
-    forwards: boolean = true
-  ): Promise<Image> {
-    const response = await apiClient.get<Image>(
-      `/api/Image/GetImageAtOrAround?deviceId=${deviceId}&timestamp=${timestamp}&forwards=${forwards}`
-    );
-    return response.data;
-  },
-
   async getImagesBetweenDates(
     deviceId: number,
     startDate: string,
@@ -401,14 +390,6 @@ export const api = {
       ? `/api/Image/GetImagesBetweenDates?deviceId=${source.id}&startDate=${startDate}&endDate=${endDate}`
       : `/api/Viewpoints/${source.id}/Images?startDate=${startDate}&endDate=${endDate}`;
     const response = await apiClient.get<Image[]>(url);
-    return response.data;
-  },
-
-  async getSourceImageAtOrAround(source: ImageSource, timestamp: string, forwards = true): Promise<Image> {
-    const url = source.kind === 'device'
-      ? `/api/Image/GetImageAtOrAround?deviceId=${source.id}&timestamp=${timestamp}&forwards=${forwards}`
-      : `/api/Viewpoints/${source.id}/ImageAtOrAround?timestamp=${timestamp}&forwards=${forwards}`;
-    const response = await apiClient.get<Image>(url);
     return response.data;
   },
 
