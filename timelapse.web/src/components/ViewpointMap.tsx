@@ -104,6 +104,8 @@ export function ViewpointMap({ latitude, longitude, heading, fov, basemapUrl, si
   const draggingRef = useRef<'camera' | 'aim' | null>(null);
   const contextRef = useRef<L.LayerGroup | null>(null);
   const [zoom, setZoom] = useState(0);
+  // Whether the initial view has been chosen (see the framing effect below).
+  const framedRef = useRef(false);
 
   // Latest values for the Leaflet event handlers, which are bound once.
   const live = useRef({ latitude, longitude, onPlace, onAim });
@@ -113,6 +115,9 @@ export function ViewpointMap({ latitude, longitude, heading, fov, basemapUrl, si
     if (!containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current);
     mapRef.current = map;
+    // A view straight away: Leaflet can't convert between pixels and coordinates until it has
+    // one, and the layers below do that. The framing effect replaces it with the real one.
+    map.setView(NZ_CENTER, 5);
 
     osmRef.current = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 21,
@@ -140,6 +145,8 @@ export function ViewpointMap({ latitude, longitude, heading, fov, basemapUrl, si
     return () => {
       map.remove();
       mapRef.current = null;
+      // A fresh map (React StrictMode mounts twice in development) needs framing again.
+      framedRef.current = false;
       cameraRef.current = aimRef.current = coneRef.current = contextRef.current = null;
     };
   }, []);
@@ -158,7 +165,6 @@ export function ViewpointMap({ latitude, longitude, heading, fov, basemapUrl, si
 
   // Initial view: the viewpoint, else the site and its other viewpoints, else the camera's GPS
   // fixes, else New Zealand. Only once - after that the user is in charge of the view.
-  const framedRef = useRef(false);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || framedRef.current) return;
