@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { format } from 'date-fns';
+import { nearestIndex } from '@/lib/frames';
 
 interface TimelineImage {
   id: number;
@@ -22,6 +23,15 @@ export interface TimelineMarker {
   label: string;
 }
 
+/** An event drawn on the lane above the bar. */
+export interface TimelineEvent {
+  id: number;
+  /** Epoch ms. */
+  start: number;
+  end: number;
+  label: string;
+}
+
 interface ImageTimelineProps {
   images: TimelineImage[];
   currentIndex: number;
@@ -36,6 +46,9 @@ interface ImageTimelineProps {
   gapThresholdMs?: number;
   /** Flagged moments (camera swaps) - drawn as markers, listed in the legend. */
   markers?: TimelineMarker[];
+  /** Events overlapping the window - drawn on a lane above the bar; click one to go to it. */
+  events?: TimelineEvent[];
+  onEventClick?: (event: TimelineEvent) => void;
 }
 
 const MINUTE = 60 * 1000;
@@ -104,16 +117,16 @@ export function ImageTimeline({
   night,
   gapThresholdMs = DEFAULT_GAP_THRESHOLD_MS,
   markers = [],
+  events = [],
+  onEventClick,
 }: ImageTimelineProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [hoverMs, setHoverMs] = useState<number | null>(null);
   const span = Math.max(1, windowEnd - windowStart);
   const pct = (ms: number) => clamp(((ms - windowStart) / span) * 100, 0, 100);
 
-  const times = useMemo(
-    () => images.map((img) => new Date(img.timestamp).getTime()).sort((a, b) => a - b),
-    [images]
-  );
+  // Images arrive oldest first, so these line up with `images` and are sorted.
+  const times = useMemo(() => images.map((img) => new Date(img.timestamp).getTime()), [images]);
 
   const nightIntervals = useMemo(
     () => (night ? computeNightIntervals(windowStart, windowEnd, night) : []),
@@ -152,20 +165,7 @@ export function ImageTimeline({
     return { all, anomalies: all.filter((g) => !g.expected) };
   }, [times, windowStart, windowEnd, gapThresholdMs, nightIntervals]);
 
-  const nearestIndexToTime = (t: number) => {
-    if (times.length === 0) return 0;
-    // `times` is sorted, but it's a copy - map back to the original order by id/time.
-    let best = 0;
-    let bestDiff = Infinity;
-    for (let i = 0; i < images.length; i++) {
-      const diff = Math.abs(new Date(images[i].timestamp).getTime() - t);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        best = i;
-      }
-    }
-    return best;
-  };
+  const nearestIndexToTime = (t: number) => nearestIndex(times, t);
 
   const msAtClientX = (clientX: number) => {
     const rect = trackRef.current?.getBoundingClientRect();
@@ -209,8 +209,24 @@ export function ImageTimeline({
   const coveragePct = Math.round((runs.coveredCount / SLOTS) * 100);
   const anomalyCount = gaps.anomalies.length;
 
+  const visibleEvents = events.filter((e) => e.end >= windowStart && e.start <= windowEnd);
+
   return (
     <div className="px-2">
+      {visibleEvents.length > 0 && (
+        <div className="relative mb-1 h-3 w-full" aria-label="Events">
+          {visibleEvents.map((e) => (
+            <button
+              key={e.id}
+              type="button"
+              title={`${e.label} - ${format(new Date(e.start), 'd MMM HH:mm')}${e.end > e.start ? ` to ${format(new Date(e.end), 'd MMM HH:mm')}` : ''}`}
+              onClick={() => onEventClick?.(e)}
+              className="absolute inset-y-0 min-w-1.5 rounded-sm bg-sky-500 hover:bg-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              style={{ left: `${pct(e.start)}%`, width: `${pct(e.end) - pct(e.start)}%` }}
+            />
+          ))}
+        </div>
+      )}
       <div
         ref={trackRef}
         role="slider"
@@ -328,6 +344,12 @@ export function ImageTimeline({
               .filter((m) => m.time >= windowStart && m.time <= windowEnd)
               .map((m) => `${m.label} (${format(new Date(m.time), 'd MMM HH:mm')})`)
               .join(' · ')}
+          </span>
+        )}
+        {visibleEvents.length > 0 && (
+          <span className="flex items-center gap-1.5">
+            <span className="inline-block h-2 w-3 rounded-sm bg-sky-500" />
+            {visibleEvents.length} event{visibleEvents.length === 1 ? '' : 's'}
           </span>
         )}
         <span className="flex items-center gap-1.5">

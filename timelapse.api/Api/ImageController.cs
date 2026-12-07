@@ -12,7 +12,7 @@ namespace timelapse.api{
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
-    public class ImageController{
+    public class ImageController : ControllerBase{
 
         public ImageController(AppDbContext appDbContext, ILogger<ImageController> logger, IConfiguration configuration, IMemoryCache memoryCache, AccessService access){
             _appDbContext = appDbContext;
@@ -139,8 +139,9 @@ namespace timelapse.api{
             return images;
         }
 
-        // The only way the UI loads image bytes: through here, so the access check applies. The
-        // blob container's SAS token covers every blob, so it must never reach a browser.
+        // The only way the UI loads image bytes: through here, so the access check applies (blobs
+        // are never exposed to the browser directly). A frame never changes, so the browser may
+        // keep it - the image player relies on that to play frames it has already loaded.
         [HttpGet("Proxy/{imageId}")]
         public async Task<IActionResult> ProxyImage(int imageId){
             var image = _appDbContext.Images.FirstOrDefault(i => i.Id == imageId);
@@ -153,6 +154,7 @@ namespace timelapse.api{
             if(blob == null){
                 return new NotFoundResult();
             }
+            Response.Headers.CacheControl = "private, max-age=604800, immutable";
             return new FileStreamResult(blob.Value.Content, blob.Value.ContentType);
         }
     }

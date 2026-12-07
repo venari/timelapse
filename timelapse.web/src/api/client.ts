@@ -153,6 +153,13 @@ export const api = {
     return response.data;
   },
 
+  // Events overlapping a time window, for one camera or one viewpoint (the image player).
+  async getSourceEvents(source: ImageSource, from: string, to: string): Promise<EventSummary[]> {
+    const filter = source.kind === 'device' ? `deviceId=${source.id}` : `viewpointId=${source.id}`;
+    const response = await apiClient.get<EventSummary[]>(`/api/Event?${filter}&from=${from}&to=${to}`);
+    return response.data;
+  },
+
   async getEventTypes(): Promise<EventType[]> {
     const response = await apiClient.get<EventType[]>('/api/Event/Types');
     return response.data;

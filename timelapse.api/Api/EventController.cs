@@ -27,8 +27,11 @@ namespace timelapse.api{
         // Events the user can see (see AccessService.VisibleEvents), optionally just one site's
         // or one viewpoint's.
         [HttpGet]
-        public ActionResult<IEnumerable<object>> GetEvents([FromQuery] int days = 7, [FromQuery] int? siteId = null, [FromQuery] int? viewpointId = null){
-            DateTime cutOff = DateTime.UtcNow.AddDays(-1 * days);
+        // Events that ended in the last `days` days - or, given `from` and `to`, events overlapping
+        // that window (the image player's timeline). Optionally for one site, viewpoint or camera.
+        public ActionResult<IEnumerable<object>> GetEvents([FromQuery] int days = 7, [FromQuery] int? siteId = null, [FromQuery] int? viewpointId = null,
+            [FromQuery] int? deviceId = null, [FromQuery] DateTime? from = null, [FromQuery] DateTime? to = null){
+            DateTime cutOff = from?.ToUniversalTime() ?? DateTime.UtcNow.AddDays(-1 * days);
 
             // Matches the clamp already in Events/Index.cshtml.cs.
             var floor = new DateTime(2024, 10, 01).ToUniversalTime();
@@ -43,6 +46,13 @@ namespace timelapse.api{
             }
             if(viewpointId != null){
                 query = query.Where(e => e.ViewpointId == viewpointId);
+            }
+            if(deviceId != null){
+                query = query.Where(e => e.DeviceId == deviceId);
+            }
+            if(to != null){
+                var until = to.Value.ToUniversalTime();
+                query = query.Where(e => e.StartTime <= until);
             }
 
             var events = query

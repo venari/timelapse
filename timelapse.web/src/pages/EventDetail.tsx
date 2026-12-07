@@ -5,9 +5,10 @@ import { api } from '@/api/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Loader2, Play, Pause, Pencil, Trash2 } from 'lucide-react';
+import { Loader2, Play, Pause, Pencil, Trash2, Film } from 'lucide-react';
 import { format, intervalToDuration, formatDuration } from 'date-fns';
 import { getImageUrl } from '@/lib/imageUtils';
+import type { EventDetail as EventDetailData } from '@/types';
 
 export function EventDetail() {
   const { eventId } = useParams<{ eventId: string }>();
@@ -124,6 +125,10 @@ export function EventDetail() {
             {event.viewpoint && event.viewpoint.name !== 'Main' && <>{event.viewpoint.name} · </>}
             {event.site ? <>Camera {event.device.name}</> : 'Camera was in maintenance (not on a site)'}
           </p>
+          <Link to={timelineLink(event)} className="text-sm text-primary hover:underline inline-flex items-center gap-1 mb-2">
+            <Film className="h-4 w-4" />
+            View in timeline
+          </Link>
           <div className="flex gap-2 flex-wrap">
             {event.eventTypes.map((et) => (
               <Badge key={et.id} variant="secondary">
@@ -263,4 +268,20 @@ export function EventDetail() {
       </div>
     </div>
   );
+}
+
+// The site's (or, off-site, the camera's) image player, from an hour before the event to an hour
+// after, starting at the event.
+function timelineLink(event: EventDetailData): string {
+  const hour = 60 * 60 * 1000;
+  const start = new Date(event.startTime).getTime();
+  const params = new URLSearchParams({
+    from: new Date(start - hour).toISOString(),
+    to: new Date(new Date(event.endTime).getTime() + hour).toISOString(),
+    at: event.startTime,
+  });
+  if (event.site && event.viewpoint) {
+    return `/site/${event.site.id}?viewpoint=${event.viewpoint.id}&${params}`;
+  }
+  return `/device/${event.device.id}?${params}`;
 }
