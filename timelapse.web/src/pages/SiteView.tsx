@@ -13,6 +13,7 @@ import { ViewpointForm } from '@/components/ViewpointForm';
 import { CameraAssignPanel } from '@/components/CameraAssignPanel';
 import { AssignmentHistory } from '@/components/AssignmentHistory';
 import { LastSeen } from '@/components/DeviceCard';
+import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
 import { batteryColor, showViewpointNames } from '@/lib/siteUi';
 import type { TimelineMarker } from '@/components/ImageTimeline';
 import { Battery, Camera, Loader2, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
@@ -240,12 +241,22 @@ function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoin
             No camera here at the moment
           </p>
         )}
-        {site.canManage && !editing && (
-          <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
-            <Pencil className="h-4 w-4 mr-2" />
-            {showViewpointNames(site) ? 'Edit viewpoint' : 'Camera position'}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {camera?.canRequestPhoto && (
+            <AdhocCaptureButton
+              deviceId={camera.deviceId}
+              requestedAt={camera.adhocCaptureRequestedAt}
+              deliveredAt={camera.adhocCaptureDeliveredAt}
+              viewpoint={{ id: viewpoint.id, siteId: site.id }}
+            />
+          )}
+          {site.canManage && !editing && (
+            <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
+              <Pencil className="h-4 w-4 mr-2" />
+              {showViewpointNames(site) ? 'Edit viewpoint' : 'Camera position'}
+            </Button>
+          )}
+        </div>
       </div>
 
       {editing && (

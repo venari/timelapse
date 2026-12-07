@@ -170,6 +170,11 @@ export interface CurrentCamera {
   batteryPercent: number | null;
   telemetryAt: string | null;
   wideAngle: boolean;
+  // "Request photo now" from the site page: allowed for the site's team (Member up) or whoever
+  // manages the camera. The request fields mirror Device.adhocCaptureRequestedAt/DeliveredAt.
+  canRequestPhoto: boolean;
+  adhocCaptureRequestedAt: string | null;
+  adhocCaptureDeliveredAt: string | null;
 }
 
 export interface Viewpoint {

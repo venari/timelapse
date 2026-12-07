@@ -17,13 +17,15 @@ namespace timelapse.api{
     [Authorize]
     public class SitesController : ControllerBase {
 
-        public SitesController(AppDbContext appDbContext, AccessService access){
+        public SitesController(AppDbContext appDbContext, AccessService access, ILogger<SitesController> logger){
             _db = appDbContext;
             _access = access;
+            _logger = logger;
         }
 
         private readonly AppDbContext _db;
         private readonly AccessService _access;
+        private readonly ILogger<SitesController> _logger;
 
         // --- Sites ---
 
@@ -256,6 +258,44 @@ namespace timelapse.api{
             return new { image.Id, image.Timestamp, image.BlobUri, image.DeviceId };
         }
 
+        // Ad-hoc photo from whichever camera is at the viewpoint now - the site page's "Request photo
+        // now". Same request as POST/DELETE api/Devices/{id}/AdhocCapture (see
+        // Device.AdhocCaptureRequestId), but allowed for the site's team (see CanRequestPhoto), who
+        // may not be able to manage - or even see - a camera leased in from another team.
+        [HttpPost("Viewpoints/{id}/AdhocCapture")]
+        public ActionResult<object> RequestViewpointPhoto(int id) => ViewpointPhotoRequest(id, request: true);
+
+        [HttpDelete("Viewpoints/{id}/AdhocCapture")]
+        public ActionResult<object> CancelViewpointPhoto(int id) => ViewpointPhotoRequest(id, request: false);
+
+        private ActionResult<object> ViewpointPhotoRequest(int viewpointId, bool request){
+            var viewpoint = _access.VisibleViewpoints(_db.Viewpoints).Include(v => v.Site).FirstOrDefault(v => v.Id == viewpointId);
+            if(viewpoint == null){
+                return NotFound();
+            }
+            var now = DateTime.UtcNow;
+            var device = _db.CameraAssignments
+                .Where(a => a.ViewpointId == viewpointId && a.StartTime <= now && (a.EndTime == null || a.EndTime > now))
+                .Select(a => a.Device)
+                .FirstOrDefault();
+            if(device == null){
+                return Conflict(new { error = "There's no camera at this viewpoint." });
+            }
+            if(!CanRequestPhoto(viewpoint.Site.TeamId, device.OwnerTeamId)){
+                return StatusCode(StatusCodes.Status403Forbidden);
+            }
+            if(request){
+                device.AdhocCaptureRequestId++;
+                device.AdhocCaptureRequestedAt = now;
+                device.AdhocCaptureDeliveredAt = null;
+            } else {
+                device.AdhocCaptureRequestedAt = null;
+            }
+            _db.SaveChanges();
+            _logger.LogInformation($"Ad-hoc capture request {device.AdhocCaptureRequestId} for device {device.Id} {(request ? "made" : "cancelled")} via viewpoint {viewpointId}");
+            return new { device.AdhocCaptureRequestId, device.AdhocCaptureRequestedAt, device.AdhocCaptureDeliveredAt };
+        }
+
         // --- Helpers ---
 
         private static void ApplyViewpoint(Viewpoint viewpoint, ViewpointRequest request){
@@ -271,7 +311,13 @@ namespace timelapse.api{
         }
 
         private record CurrentCamera(int AssignmentId, int DeviceId, string Name, DateTime Since,
-            DateTime? LastSeenAt, int? BatteryPercent, DateTime? TelemetryAt, bool WideAngle);
+            DateTime? LastSeenAt, int? BatteryPercent, DateTime? TelemetryAt, bool WideAngle,
+            bool CanRequestPhoto, DateTime? AdhocCaptureRequestedAt, DateTime? AdhocCaptureDeliveredAt);
+
+        // Asking the camera at a viewpoint for a photo now: the site's team from Member up (it's the
+        // site team's everyday "what does it look like right now?"), or whoever manages the camera.
+        private bool CanRequestPhoto(int siteTeamId, int? deviceOwnerTeamId) =>
+            _access.HasTeamRole(siteTeamId, TeamRole.Member) || _access.HasTeamRole(deviceOwnerTeamId, TeamRole.Admin);
 
         // The camera assigned to each viewpoint right now, with the bits of status a site team
         // needs (is it alive, is the battery OK) - not its config.
@@ -279,7 +325,9 @@ namespace timelapse.api{
             var now = DateTime.UtcNow;
             var current = _db.CameraAssignments
                 .Where(a => viewpointIds.Contains(a.ViewpointId) && a.StartTime <= now && (a.EndTime == null || a.EndTime > now))
-                .Select(a => new { a.Id, a.ViewpointId, a.DeviceId, a.Device.Name, a.StartTime, a.Device.LastSeenAt, a.Device.WideAngle })
+                .Select(a => new { a.Id, a.ViewpointId, a.DeviceId, a.Device.Name, a.StartTime, a.Device.LastSeenAt, a.Device.WideAngle,
+                    a.Device.OwnerTeamId, SiteTeamId = a.Viewpoint.Site.TeamId,
+                    a.Device.AdhocCaptureRequestedAt, a.Device.AdhocCaptureDeliveredAt })
                 .ToList();
 
             var deviceIds = current.Select(c => c.DeviceId).ToList();
@@ -297,7 +345,8 @@ namespace timelapse.api{
                 if(t != null && t.BatteryPercent == 0 && t.BatteryVoltage > 0){
                     battery = VoltageToPercentageHelper.VoltageToPercentage(t.BatteryVoltage.Value / 1000.0);
                 }
-                return new CurrentCamera(c.Id, c.DeviceId, c.Name, c.StartTime, c.LastSeenAt, battery, t?.Timestamp, c.WideAngle);
+                return new CurrentCamera(c.Id, c.DeviceId, c.Name, c.StartTime, c.LastSeenAt, battery, t?.Timestamp, c.WideAngle,
+                    CanRequestPhoto(c.SiteTeamId, c.OwnerTeamId), c.AdhocCaptureRequestedAt, c.AdhocCaptureDeliveredAt);
             });
         }
 
@@ -319,10 +368,7 @@ namespace timelapse.api{
             ["pitch"] = v.Pitch,
             ["heightMM"] = v.HeightMM,
             ["archived"] = v.Archived,
-            ["currentCamera"] = camera == null ? null : new {
-                camera.AssignmentId, camera.DeviceId, camera.Name, camera.Since,
-                camera.LastSeenAt, camera.BatteryPercent, camera.TelemetryAt
-            },
+            ["currentCamera"] = camera,
             ["latestImage"] = latestImage
         };
 

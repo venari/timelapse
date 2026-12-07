@@ -121,6 +121,15 @@ export const api = {
     await apiClient.delete(`/api/Devices/${deviceId}/AdhocCapture`);
   },
 
+  // The same request, made to whichever camera is at a viewpoint now (the site page).
+  async requestViewpointPhoto(viewpointId: number): Promise<void> {
+    await apiClient.post(`/api/Viewpoints/${viewpointId}/AdhocCapture`);
+  },
+
+  async cancelViewpointPhoto(viewpointId: number): Promise<void> {
+    await apiClient.delete(`/api/Viewpoints/${viewpointId}/AdhocCapture`);
+  },
+
   async requestSetupAp(deviceId: number): Promise<void> {
     await apiClient.post(`/api/Devices/${deviceId}/SetupAp`);
   },

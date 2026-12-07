@@ -1,11 +1,14 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
-// How often to re-check an outstanding request, to notice the board has done it.
+// How often to re-check an outstanding request, to notice the board has done it - unless the
+// button asks for faster (pollMs), which drops back to this once a request has been outstanding a
+// while (the camera is probably asleep or offline).
 const PENDING_POLL_MS = 30 * 1000;
+const FAST_POLL_FOR_MS = 10 * 60 * 1000;
 
 export interface DeviceRequestButtonProps {
   deviceId: number;
@@ -31,6 +34,11 @@ export interface DeviceRequestButtonProps {
   cancel: (deviceId: number) => Promise<void>;
   // Query-key prefixes (after the device id) to refresh once the request clears.
   refreshOnDone?: string[];
+  // Other queries showing the request (e.g. the site page's ['site', id]) - refreshed with the
+  // device's, and again once the request clears.
+  extraRefresh?: QueryKey[];
+  // Faster checking while outstanding: before the board has the request, and once it has.
+  pollMs?: { waiting: number; delivered: number };
   size?: 'sm' | 'default';
 }
 
@@ -53,6 +61,8 @@ export function DeviceRequestButton({
   request,
   cancel,
   refreshOnDone = [],
+  extraRefresh = [],
+  pollMs,
   size = 'sm',
 }: DeviceRequestButtonProps) {
   const queryClient = useQueryClient();
@@ -63,6 +73,7 @@ export function DeviceRequestButton({
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ['device', String(deviceId)] }),
       queryClient.invalidateQueries({ queryKey: ['devices'] }),
+      ...extraRefresh.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
     ]);
 
   const requestMutation = useMutation({
@@ -74,11 +85,28 @@ export function DeviceRequestButton({
     onSuccess: refreshDevice,
   });
 
+  // Each wait is worked out afresh, so fast checking drops back to normal once a request is old.
+  const fastWaiting = pollMs?.waiting;
+  const fastDelivered = pollMs?.delivered;
   useEffect(() => {
     if (!pending) return;
-    const timer = setInterval(refreshDevice, PENDING_POLL_MS);
-    return () => clearInterval(timer);
-  }, [pending, deviceId]);
+    let timer: number;
+    const schedule = () => {
+      const age = Date.now() - new Date(requestedAt!).getTime();
+      const fast = deliveredAt ? fastDelivered : fastWaiting;
+      timer = window.setTimeout(
+        () => {
+          refreshDevice();
+          schedule();
+        },
+        fast && age < FAST_POLL_FOR_MS ? fast : PENDING_POLL_MS
+      );
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+    // Restarted when the board picks the request up (deliveredAt), to switch speed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending, deviceId, requestedAt, deliveredAt, fastWaiting, fastDelivered]);
 
   // Once it clears, pull in whatever the board sent. (Also fires after a cancel - harmless.)
   const wasPending = useRef(pending);
@@ -87,9 +115,12 @@ export function DeviceRequestButton({
       for (const key of refreshOnDone) {
         queryClient.invalidateQueries({ queryKey: [key, String(deviceId)] });
       }
+      for (const queryKey of extraRefresh) {
+        queryClient.invalidateQueries({ queryKey });
+      }
     }
     wasPending.current = pending;
-  }, [pending, deviceId, queryClient, refreshOnDone]);
+  }, [pending, deviceId, queryClient, refreshOnDone, extraRefresh]);
 
   const failed = requestMutation.isError || cancelMutation.isError;
 
