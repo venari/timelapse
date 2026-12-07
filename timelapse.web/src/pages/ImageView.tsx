@@ -5,6 +5,7 @@ import { ImagePlayer } from '@/components/ImagePlayer';
 import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
 import { SetupApButton } from '@/components/SetupApButton';
 import { PlacementLine } from '@/components/PlacementLine';
+import { LocationHistoryCard } from '@/components/LocationHistoryCard';
 import { Loader2 } from 'lucide-react';
 
 // A camera's own feed - every image it has taken, whichever site it was on. For the camera's
@@ -76,6 +77,10 @@ export function ImageView() {
         gapThresholdMs={gapThresholdMs}
         latestAt={device.latestImage?.timestamp}
       />
+
+      <div className="mt-6">
+        <LocationHistoryCard device={device} />
+      </div>
     </div>
   );
 }

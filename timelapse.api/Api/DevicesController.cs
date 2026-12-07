@@ -189,10 +189,59 @@ namespace timelapse.api{
             return result;
         }
 
-        // Raw GPS fixes (see RecordedLocation) for the last `days` days, newest first - the
-        // DeviceEdit page's "recent recorded locations" list, which a technician can promote into
-        // a proper DeviceLocation via PUT above. Not nested inside GetDevice() since it's a
-        // separate, time-bounded query rather than part of the device's own state.
+        // Everywhere this camera has been, for its camera page: its site placements (with each
+        // viewpoint's position and direction, where the user can see that site), every GPS fix it
+        // has reported, and the hand-entered positions from before sites existed (device_location).
+        // Placements on a site the user can't see (e.g. leased to another team) keep their dates
+        // but not where they were.
+        [HttpGet("{id}/LocationHistory")]
+        public ActionResult<object> GetLocationHistory(int id){
+            if(_access.FindVisibleDevice(id) == null){
+                return new NotFoundResult();
+            }
+            var visibleSiteIds = _access.VisibleSites(_appDbContext.Sites).Select(s => s.Id).ToHashSet();
+
+            var placements = _appDbContext.CameraAssignments
+                .Where(a => a.DeviceId == id)
+                .OrderBy(a => a.StartTime)
+                .Select(a => new {
+                    a.Id, a.StartTime, a.EndTime, a.EndReason,
+                    a.ViewpointId, ViewpointName = a.Viewpoint.Name, a.Viewpoint.SiteId, SiteName = a.Viewpoint.Site.Name,
+                    a.Viewpoint.Latitude, a.Viewpoint.Longitude, a.Viewpoint.Heading
+                })
+                .ToList()
+                .Select(a => {
+                    var visible = visibleSiteIds.Contains(a.SiteId);
+                    return new {
+                        AssignmentId = a.Id, a.StartTime, a.EndTime, a.EndReason,
+                        SiteId = visible ? a.SiteId : (int?)null,
+                        SiteName = visible ? a.SiteName : null,
+                        ViewpointId = visible ? a.ViewpointId : (int?)null,
+                        ViewpointName = visible ? a.ViewpointName : null,
+                        Latitude = visible ? a.Latitude : null,
+                        Longitude = visible ? a.Longitude : null,
+                        Heading = visible ? a.Heading : null
+                    };
+                })
+                .ToList();
+
+            var gpsFixes = _appDbContext.RecordedLocations
+                .Where(r => r.DeviceId == id)
+                .OrderBy(r => r.Timestamp)
+                .Select(r => new { r.Latitude, r.Longitude, r.Timestamp })
+                .ToList();
+
+            var manualPositions = _appDbContext.Set<DeviceLocation>()
+                .Where(l => l.DeviceId == id)
+                .OrderBy(l => l.Timestamp)
+                .Select(l => new { l.Latitude, l.Longitude, l.Heading, l.Pitch, l.HeightMM, l.Description, l.Timestamp })
+                .ToList();
+
+            return new { Placements = placements, GpsFixes = gpsFixes, ManualPositions = manualPositions };
+        }
+
+        // Raw GPS fixes (see RecordedLocation) for the last `days` days, newest first - shown on the
+        // camera edit page and the viewpoint map (click one to put the viewpoint there).
         [HttpGet("{id}/RecordedLocations")]
         public ActionResult<IEnumerable<RecordedLocation>> GetRecordedLocations(int id, [FromQuery] int days = 3){
             _logger.LogInformation($"Get recorded locations for device {id}, last {days} days");

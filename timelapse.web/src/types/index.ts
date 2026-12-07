@@ -278,6 +278,35 @@ export interface Image {
   deviceId: number;
 }
 
+// GET /api/Devices/{id}/LocationHistory - everywhere a camera has been.
+export interface LocationHistory {
+  // Site stints, oldest first. Site/viewpoint fields are null for a site the user can't see.
+  placements: {
+    assignmentId: number;
+    startTime: string;
+    endTime: string | null;
+    endReason: string;
+    siteId: number | null;
+    siteName: string | null;
+    viewpointId: number | null;
+    viewpointName: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    heading: number | null;
+  }[];
+  gpsFixes: { latitude: number; longitude: number; timestamp: string }[];
+  // Hand-entered positions from before sites existed (device_location).
+  manualPositions: {
+    latitude: number;
+    longitude: number;
+    heading: number | null;
+    pitch: number | null;
+    heightMM: number | null;
+    description: string | null;
+    timestamp: string;
+  }[];
+}
+
 // A raw GPS fix reported by the device (see timelapse.core's RecordedLocation). A camera's
 // confirmed position and direction live on the site Viewpoint it's assigned to.
 export interface RecordedLocation {

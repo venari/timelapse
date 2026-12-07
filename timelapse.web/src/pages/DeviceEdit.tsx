@@ -569,7 +569,12 @@ export function DeviceEdit() {
             {device && <PlacementLine device={device} />}
             <p className="text-sm text-muted-foreground">
               A camera's position and direction belong to the site viewpoint it's on - set them on the site page
-              ("Camera position"), where its recent GPS fixes are shown on the map.
+              ("Camera position"), where its recent GPS fixes are shown on the map. Everywhere it has ever been is
+              under Location history on its{' '}
+              <Link to={`/device/${deviceId}`} className="text-primary hover:underline">
+                camera page
+              </Link>
+              .
             </p>
             {recordedLocations && recordedLocations.length > 0 && (
               <div className="space-y-2">

@@ -16,6 +16,7 @@ import type {
   TeamDetail,
   TeamRole,
   InviteInfo,
+  LocationHistory,
   Project,
   Site,
   SiteRequest,
@@ -126,6 +127,11 @@ export const api = {
 
   async cancelSetupAp(deviceId: number): Promise<void> {
     await apiClient.delete(`/api/Devices/${deviceId}/SetupAp`);
+  },
+
+  async getLocationHistory(deviceId: number): Promise<LocationHistory> {
+    const response = await apiClient.get<LocationHistory>(`/api/Devices/${deviceId}/LocationHistory`);
+    return response.data;
   },
 
   async getRecordedLocations(deviceId: number, days = 3): Promise<RecordedLocation[]> {
