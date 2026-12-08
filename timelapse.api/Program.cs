@@ -7,8 +7,39 @@ using timelapse.api.Areas.Identity.Data;
 using timelapse.Services;
 using Microsoft.OpenApi.Models;
 using timelapse.api.Data;
+using Serilog;
+using Serilog.Sinks.Grafana.Loki;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Logging: Serilog, to the console (Azure log stream) and - when Grafana:Loki:Password is set -
+// to Grafana Cloud Loki. Levels come from the "Serilog" section of appsettings.json.
+// The password is a Grafana Cloud access-policy token: dotnet user-secrets locally, an App
+// Service setting (Grafana__Loki__Password) in Azure. Without it, logs go to the console only.
+builder.Host.UseSerilog((ctx, cfg) =>
+{
+    cfg.ReadFrom.Configuration(ctx.Configuration).Enrich.FromLogContext();
+
+    var loki = ctx.Configuration.GetSection("Grafana:Loki");
+    var password = loki["Password"];
+    if (!string.IsNullOrWhiteSpace(password))
+    {
+        // Sink failures (a wrong token gives 401) are otherwise silent; this puts them in the log stream.
+        Serilog.Debugging.SelfLog.Enable(msg => Console.Error.WriteLine($"Serilog: {msg}"));
+        cfg.WriteTo.GrafanaLoki(
+            loki["Uri"]!,
+            labels: new[]
+            {
+                new LokiLabel { Key = "app", Value = loki["App"] ?? "timelapse-api" },
+                new LokiLabel { Key = "environment", Value = GrafanaEnvironment(ctx.Configuration, ctx.HostingEnvironment) },
+            },
+            propertiesAsLabels: new[] { "app", "environment" },
+            credentials: new LokiCredentials { Login = loki["Login"]!, Password = password },
+            // Trace ids line up with Faro's front-end traces (it sends traceparent on API calls).
+            traceIdMode: LokiFieldDestination.StructuredMetadata,
+            spanIdMode: LokiFieldDestination.StructuredMetadata);
+    }
+});
 
 // Add services to the container.
 builder.Services.AddRazorPages();
@@ -144,10 +175,24 @@ app.Use(async (context, next) => {
 
 app.UseStaticFiles();
 
+// One log line per request (method, path, status, time taken), after static files so the
+// JS/CSS bundle doesn't flood it. Replaces ASP.NET's own chattier request logging.
+app.UseSerilogRequestLogging(options =>
+{
+    options.EnrichDiagnosticContext = (diag, http) =>
+        diag.Set("UserName", http.User.Identity?.Name ?? "anonymous");
+});
+
 app.UseCors("AllowReactApp");
 
 app.UseRouting();
 app.UseAuthentication();
+// Tag every log event in the request with the signed-in user, so Grafana can filter by user.
+app.Use(async (ctx, next) =>
+{
+    using (Serilog.Context.LogContext.PushProperty("UserName", ctx.User.Identity?.Name ?? "anonymous"))
+        await next(ctx);
+});
 app.UseAuthorization();
 
 app.MapRazorPages();
@@ -202,3 +247,7 @@ catch (Exception ex)
 
 
 app.Run();
+
+// The environment label in Grafana (Loki and Faro): Grafana:Environment, else the ASP.NET one.
+static string GrafanaEnvironment(IConfiguration config, IHostEnvironment env) =>
+    config["Grafana:Environment"] is { Length: > 0 } name ? name : env.EnvironmentName;
