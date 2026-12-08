@@ -21,13 +21,13 @@ namespace timelapse.api.Helpers
                 System.Text.Encoding.UTF8.GetBytes(deviceSecret)));
             if(string.IsNullOrEmpty(device.DeviceSecretHash)){
                 device.DeviceSecretHash = hash;
-                logger.LogInformation($"Device {device.Id} registered its device secret ({context})");
+                logger.LogInformation("Device {DeviceId} registered its device secret ({SecretContext})", device.Id, context);
                 return null;
             }
             bool match = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
                 System.Text.Encoding.ASCII.GetBytes(hash), System.Text.Encoding.ASCII.GetBytes(device.DeviceSecretHash));
             if(!match){
-                logger.LogWarning($"Device {device.Id}: wrong device secret on {context}");
+                logger.LogWarning("Device {DeviceId}: wrong device secret on {SecretContext}", device.Id, context);
                 return new StatusCodeResult(403);
             }
             return null;
@@ -46,12 +46,13 @@ namespace timelapse.api.Helpers
     // Device.AdhocCaptureDeliveredAt). Only callers that return the device may call this.
     public static class DeviceContactHelper
     {
-        public static void Record(Device device, string? firmwareVersion = null, string? firmwareBoard = null)
+        public static void Record(Device device, ILogger logger, string? firmwareVersion = null, string? firmwareBoard = null)
         {
             var now = DateTime.UtcNow;
             device.LastSeenAt = now;
             if(device.AdhocCaptureRequestedAt != null && device.AdhocCaptureDeliveredAt == null){
                 device.AdhocCaptureDeliveredAt = now;
+                AdhocCaptureLog.Delivered(logger, device, now);
             }
             if(device.SetupApRequestedAt != null && device.SetupApDeliveredAt == null){
                 device.SetupApDeliveredAt = now;

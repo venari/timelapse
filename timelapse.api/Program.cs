@@ -156,14 +156,17 @@ var app = builder.Build();
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
 {
-    // No error page to show any more: API callers get JSON, anything else a bare message.
+    // No error page to show any more: API callers get JSON, anything else a bare message. The
+    // middleware has already logged the exception (with this request's trace id); the trace id
+    // goes back to the caller too, so a reported failure can be found in Grafana.
     app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
     {
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        var traceId = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? context.TraceIdentifier;
         if (context.Request.Path.StartsWithSegments("/api"))
-            await context.Response.WriteAsJsonAsync(new { error = "Something went wrong on the server. Please try again." });
+            await context.Response.WriteAsJsonAsync(new { error = "Something went wrong on the server. Please try again.", traceId });
         else
-            await context.Response.WriteAsync("Something went wrong on the server. Please try again.");
+            await context.Response.WriteAsync($"Something went wrong on the server. Please try again. (Trace id {traceId})");
     }));
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();

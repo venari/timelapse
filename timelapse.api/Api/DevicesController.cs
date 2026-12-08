@@ -100,7 +100,7 @@ namespace timelapse.api{
 
         [HttpGet("{id}")]
         public ActionResult<object> GetDevice(int id){
-            _logger.LogInformation($"Get device {id}");
+            _logger.LogInformation("Get device {DeviceId}", id);
             var device = _access.FindVisibleDevice(id);
             
             if (device == null){
@@ -244,7 +244,7 @@ namespace timelapse.api{
         // camera edit page and the viewpoint map (click one to put the viewpoint there).
         [HttpGet("{id}/RecordedLocations")]
         public ActionResult<IEnumerable<RecordedLocation>> GetRecordedLocations(int id, [FromQuery] int days = 3){
-            _logger.LogInformation($"Get recorded locations for device {id}, last {days} days");
+            _logger.LogInformation("Get recorded locations for device {DeviceId}, last {Days} days", id, days);
             if(_access.FindVisibleDevice(id) == null){
                 return new NotFoundResult();
             }
@@ -264,7 +264,7 @@ namespace timelapse.api{
         // available here - results are constructed explicitly instead.
         [HttpPut("{id}")]
         public async Task<ActionResult<object>> UpdateDevice(int id, [FromBody] DeviceUpdateRequest request){
-            _logger.LogInformation($"Update device {id}");
+            _logger.LogInformation("Update device {DeviceId}", id);
 
             var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
 
@@ -306,11 +306,12 @@ namespace timelapse.api{
             if(!_access.CanManageDevice(device)){
                 return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
+            var previous = device.AdhocCaptureRequestedAt;
             device.AdhocCaptureRequestId++;
             device.AdhocCaptureRequestedAt = DateTime.UtcNow;
             device.AdhocCaptureDeliveredAt = null;
             _appDbContext.SaveChanges();
-            _logger.LogInformation($"Ad-hoc capture request {device.AdhocCaptureRequestId} for device {id}");
+            AdhocCaptureLog.Requested(_logger, device, "device", previous);
             return AdhocCaptureResult(device);
         }
 
@@ -324,9 +325,9 @@ namespace timelapse.api{
                 return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
             if(device.AdhocCaptureRequestedAt != null){
+                AdhocCaptureLog.Cancelled(_logger, device, "device");
                 device.AdhocCaptureRequestedAt = null;
                 _appDbContext.SaveChanges();
-                _logger.LogInformation($"Ad-hoc capture request {device.AdhocCaptureRequestId} for device {id} cancelled");
             }
             return AdhocCaptureResult(device);
         }
@@ -353,7 +354,7 @@ namespace timelapse.api{
             device.SetupApRequestedAt = DateTime.UtcNow;
             device.SetupApDeliveredAt = null;
             _appDbContext.SaveChanges();
-            _logger.LogInformation($"Setup AP request {device.SetupApRequestId} for device {id}");
+            _logger.LogInformation("Setup AP request {SetupApRequestId} for device {DeviceId}", device.SetupApRequestId, id);
             return SetupApResult(device);
         }
 
@@ -369,7 +370,7 @@ namespace timelapse.api{
             if(device.SetupApRequestedAt != null){
                 device.SetupApRequestedAt = null;
                 _appDbContext.SaveChanges();
-                _logger.LogInformation($"Setup AP request {device.SetupApRequestId} for device {id} cancelled");
+                _logger.LogInformation("Setup AP request {SetupApRequestId} for device {DeviceId} cancelled", device.SetupApRequestId, id);
             }
             return SetupApResult(device);
         }
@@ -404,12 +405,12 @@ namespace timelapse.api{
                 return new NotFoundResult();
             }
             // Also the board's heartbeat - see Device.LastSeenAt.
-            DeviceContactHelper.Record(device, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard);
             if(setupApDone.HasValue && setupApDone.Value == device.SetupApRequestId){
                 device.SetupApLastResult = setupApOpened == true ? "Opened" : "Not opened - see the device log";
                 device.SetupApLastResultAt = DateTime.UtcNow;
                 device.SetupApRequestedAt = null;
-                _logger.LogInformation($"Device {device.Id} setup AP request {setupApDone}: {device.SetupApLastResult}");
+                _logger.LogInformation("Device {DeviceId} setup AP request {SetupApRequestId}: {SetupApResult}", device.Id, setupApDone, device.SetupApLastResult);
             }
             _appDbContext.SaveChanges();
             return new { device };
@@ -460,7 +461,7 @@ namespace timelapse.api{
             device.WifiPassword = StripCrLf(model.WifiPassword);
             device.NetworkConfigRevision++;
             _appDbContext.SaveChanges();
-            _logger.LogInformation($"Device {device.Id} pushed network config, now revision {device.NetworkConfigRevision}");
+            _logger.LogInformation("Device {DeviceId} pushed network config, now revision {NetworkConfigRevision}", device.Id, device.NetworkConfigRevision);
             return NetworkConfigResult(device);
         }
 
@@ -524,7 +525,7 @@ namespace timelapse.api{
             if(request.TeamId != null && !_appDbContext.Teams.Any(t => t.Id == request.TeamId)){
                 return new BadRequestObjectResult(new { error = "No such team." });
             }
-            _logger.LogInformation($"Device {id} owner team {device.OwnerTeamId} -> {request.TeamId}");
+            _logger.LogInformation("Device {DeviceId} owner team {FromTeamId} -> {ToTeamId}", id, device.OwnerTeamId, request.TeamId);
             device.OwnerTeamId = request.TeamId;
             _appDbContext.SaveChanges();
             return GetDevice(id);

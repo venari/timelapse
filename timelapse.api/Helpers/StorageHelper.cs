@@ -35,7 +35,7 @@ namespace timelapse.api.Helpers
 
         public bool Download(string blobName, string localFilePath){
             try{
-                _logger.LogDebug($"Download(\"{blobName}\")");
+                _logger.LogDebug("Download({BlobName})", blobName);
                 Azure.Storage.Blobs.Models.BlobDownloadInfo blobDownloadInfo = blobContainerClient.GetBlobClient(blobName).Download();
                 
                 using(FileStream fileStream = File.OpenWrite(localFilePath)){
@@ -45,29 +45,27 @@ namespace timelapse.api.Helpers
                 return true;
             }
             catch(Exception ex){
-                _logger.LogError($"Error trying to access blob {blobName}");
-                _logger.LogError(ex.ToString());
+                _logger.LogError(ex, "Error trying to access blob {BlobName}", blobName);
                 throw;
             }
         }
 
         public Uri Upload(string blobName, Stream stream){
             try{
-                _logger.LogDebug($"Upload(\"{blobName}\")");
+                _logger.LogDebug("Upload({BlobName})", blobName);
                 Azure.Storage.Blobs.BlobClient blobClient = blobContainerClient.GetBlobClient(blobName);
                 var blobContentInfo = blobClient.Upload(stream, true);
                 return blobClient.Uri;
             }
             catch(Exception ex){
-                _logger.LogError($"Error trying to access blob {blobName}");
-                _logger.LogError(ex.ToString());
+                _logger.LogError(ex, "Error trying to access blob {BlobName}", blobName);
                 throw;
             }
         }
 
         public bool Upload(string blobName, string localFilePath){
             try{
-                _logger.LogDebug($"Upload(\"{blobName}\")");
+                _logger.LogDebug("Upload({BlobName})", blobName);
                 Azure.Storage.Blobs.BlobClient blobClient = blobContainerClient.GetBlobClient(blobName);
                 using(FileStream uploadFileStream = File.OpenRead(localFilePath)){
                     blobClient.Upload(uploadFileStream, true);
@@ -76,8 +74,7 @@ namespace timelapse.api.Helpers
                 return true;
             }
             catch(Exception ex){
-                _logger.LogError($"Error trying to access blob {blobName}");
-                _logger.LogError(ex.ToString());
+                _logger.LogError(ex, "Error trying to access blob {BlobName}", blobName);
                 throw;
             }
         }
@@ -88,7 +85,7 @@ namespace timelapse.api.Helpers
         // sends the bytes it hasn't sent before, not its whole growing log file every time.
         public bool AppendText(string blobName, string text){
             try{
-                _logger.LogDebug($"AppendText(\"{blobName}\")");
+                _logger.LogDebug("AppendText({BlobName})", blobName);
                 Azure.Storage.Blobs.Specialized.AppendBlobClient appendBlobClient = blobContainerClient.GetAppendBlobClient(blobName);
                 appendBlobClient.CreateIfNotExists();
 
@@ -99,8 +96,7 @@ namespace timelapse.api.Helpers
                 return true;
             }
             catch(Exception ex){
-                _logger.LogError($"Error trying to append to blob {blobName}");
-                _logger.LogError(ex.ToString());
+                _logger.LogError(ex, "Error trying to append to blob {BlobName}", blobName);
                 throw;
             }
         }
@@ -110,7 +106,7 @@ namespace timelapse.api.Helpers
         // (unlike images) these are small text/binary files a browser or curl should just get directly.
         public byte[] DownloadBytes(string blobName){
             try{
-                _logger.LogDebug($"DownloadBytes(\"{blobName}\")");
+                _logger.LogDebug("DownloadBytes({BlobName})", blobName);
                 Azure.Storage.Blobs.BlobClient blobClient = blobContainerClient.GetBlobClient(blobName);
                 if(!blobClient.Exists()){
                     return null;
@@ -119,8 +115,7 @@ namespace timelapse.api.Helpers
                 return result.Content.ToArray();
             }
             catch(Exception ex){
-                _logger.LogError($"Error trying to download blob {blobName}");
-                _logger.LogError(ex.ToString());
+                _logger.LogError(ex, "Error trying to download blob {BlobName}", blobName);
                 throw;
             }
         }
@@ -130,12 +125,11 @@ namespace timelapse.api.Helpers
         // is the authoritative list).
         public List<string> ListBlobNames(string prefix){
             try{
-                _logger.LogDebug($"ListBlobNames(\"{prefix}\")");
+                _logger.LogDebug("ListBlobNames({BlobPrefix})", prefix);
                 return blobContainerClient.GetBlobs(prefix: prefix).Select(b => b.Name).ToList();
             }
             catch(Exception ex){
-                _logger.LogError($"Error trying to list blobs with prefix {prefix}");
-                _logger.LogError(ex.ToString());
+                _logger.LogError(ex, "Error trying to list blobs with prefix {BlobPrefix}", prefix);
                 throw;
             }
         }
@@ -147,7 +141,7 @@ namespace timelapse.api.Helpers
         public async Task<(Stream Content, string ContentType)?> OpenBlobAsync(Uri blobUri){
             blobServiceClient ??= new Azure.Storage.Blobs.BlobServiceClient(azureStorageConnectionString);
             if(!string.Equals(blobUri.Host, blobServiceClient.Uri.Host, StringComparison.OrdinalIgnoreCase)){
-                _logger.LogWarning($"Refusing to open blob outside this storage account: {blobUri.Host}");
+                _logger.LogWarning("Refusing to open blob outside this storage account: {BlobHost}", blobUri.Host);
                 return null;
             }
             var parts = blobUri.AbsolutePath.TrimStart('/').Split('/', 2);
@@ -168,7 +162,7 @@ namespace timelapse.api.Helpers
             }
             catch(Azure.RequestFailedException ex) when (ex.Status == 404){
                 // ContainerNotFound vs BlobNotFound tells a deleted container from a missing file.
-                _logger.LogWarning($"Blob not found ({ex.ErrorCode}): {blobUri}");
+                _logger.LogWarning("Blob not found ({BlobErrorCode}): {BlobUri}", ex.ErrorCode, blobUri);
                 return null;
             }
         }

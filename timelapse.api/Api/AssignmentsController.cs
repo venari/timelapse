@@ -125,7 +125,7 @@ namespace timelapse.api{
             if(error != null) return error;
             tx.Commit();
 
-            _logger.LogInformation($"Camera {device.Id} assigned to viewpoint {viewpoint.Id} (site {viewpoint.SiteId}) from {at:o} by {_access.UserId}");
+            _logger.LogInformation("Camera {DeviceId} assigned to viewpoint {ViewpointId} (site {SiteId}) from {At:o} by {UserId}", device.Id, viewpoint.Id, viewpoint.SiteId, at, _access.UserId);
             return Summary(assignment.Id);
         }
 
@@ -144,7 +144,7 @@ namespace timelapse.api{
 
             var error = TrySave();
             if(error != null) return error;
-            _logger.LogInformation($"Assignment {id} (camera {assignment.DeviceId}) ended at {at:o} by {_access.UserId}");
+            _logger.LogInformation("Assignment {AssignmentId} (camera {DeviceId}) ended at {At:o} by {UserId}", id, assignment.DeviceId, at, _access.UserId);
             return Summary(id);
         }
 
@@ -172,7 +172,7 @@ namespace timelapse.api{
 
             var error = TrySave();
             if(error != null) return error;
-            _logger.LogInformation($"Assignment {id} corrected by {_access.UserId}: viewpoint {assignment.ViewpointId}, {assignment.StartTime:o} - {assignment.EndTime:o}");
+            _logger.LogInformation("Assignment {AssignmentId} corrected by {UserId}: viewpoint {ViewpointId}, {StartTime:o} - {EndTime:o}", id, _access.UserId, assignment.ViewpointId, assignment.StartTime, assignment.EndTime);
             return Summary(id);
         }
 
@@ -184,7 +184,7 @@ namespace timelapse.api{
             if(forbidden != null) return forbidden;
             _db.CameraAssignments.Remove(assignment!);
             _db.SaveChanges();
-            _logger.LogInformation($"Assignment {id} (camera {assignment!.DeviceId}, viewpoint {assignment.ViewpointId}) deleted by {_access.UserId}");
+            _logger.LogInformation("Assignment {AssignmentId} (camera {DeviceId}, viewpoint {ViewpointId}) deleted by {UserId}", id, assignment!.DeviceId, assignment.ViewpointId, _access.UserId);
             return Ok();
         }
 

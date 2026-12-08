@@ -281,15 +281,19 @@ namespace timelapse.api{
             if(!CanRequestPhoto(viewpoint.Site.TeamId, device.OwnerTeamId)){
                 return StatusCode(StatusCodes.Status403Forbidden);
             }
+            var via = $"viewpoint {viewpointId}";
             if(request){
+                var previous = device.AdhocCaptureRequestedAt;
                 device.AdhocCaptureRequestId++;
                 device.AdhocCaptureRequestedAt = now;
                 device.AdhocCaptureDeliveredAt = null;
-            } else {
+                _db.SaveChanges();
+                AdhocCaptureLog.Requested(_logger, device, via, previous);
+            } else if(device.AdhocCaptureRequestedAt != null){
+                AdhocCaptureLog.Cancelled(_logger, device, via);
                 device.AdhocCaptureRequestedAt = null;
+                _db.SaveChanges();
             }
-            _db.SaveChanges();
-            _logger.LogInformation($"Ad-hoc capture request {device.AdhocCaptureRequestId} for device {device.Id} {(request ? "made" : "cancelled")} via viewpoint {viewpointId}");
             return new { device.AdhocCaptureRequestId, device.AdhocCaptureRequestedAt, device.AdhocCaptureDeliveredAt };
         }
 

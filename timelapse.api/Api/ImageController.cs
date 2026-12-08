@@ -65,13 +65,17 @@ namespace timelapse.api{
 
             // _logger.LogInformation("Add Image");
             _appDbContext.Images.Add(image);
-            DeviceContactHelper.Record(device);
-            if(model.AdhocRequestId.HasValue && device.AdhocCaptureRequestedAt != null
-                    && model.AdhocRequestId.Value == device.AdhocCaptureRequestId){
-                _logger.LogInformation($"Device {device.Id} fulfilled ad-hoc capture request {device.AdhocCaptureRequestId}, " +
-                                       $"requested {device.AdhocCaptureRequestedAt:u}");
-                device.AdhocCaptureRequestedAt = null;
+            // Before DeviceContactHelper.Record, which would otherwise stamp the request as
+            // delivered by this very upload and skew the timings.
+            if(model.AdhocRequestId.HasValue){
+                if(device.AdhocCaptureRequestedAt != null && model.AdhocRequestId.Value == device.AdhocCaptureRequestId){
+                    AdhocCaptureLog.Fulfilled(_logger, device, image.Timestamp);
+                    device.AdhocCaptureRequestedAt = null;
+                } else {
+                    AdhocCaptureLog.Stale(_logger, device, model.AdhocRequestId.Value);
+                }
             }
+            DeviceContactHelper.Record(device, _logger);
             _appDbContext.SaveChanges();
             return image;
         }

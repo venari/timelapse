@@ -105,7 +105,7 @@ namespace timelapse.api{
             if(firmware == null){
                 return NotFound();
             }
-            _logger.LogInformation($"Device {device.Id} downloading firmware {firmware.Id} ({firmware.Version})");
+            _logger.LogInformation("Device {DeviceId} downloading firmware {FirmwareId} ({FirmwareVersion})", device.Id, firmware.Id, firmware.Version);
             return File(_firmwareService.Download(firmware), "application/octet-stream");
         }
 
@@ -129,7 +129,7 @@ namespace timelapse.api{
             device.FirmwareUpdateStatus = status;
             device.FirmwareUpdateStatusAt = DateTime.UtcNow;
             _appDbContext.SaveChanges();
-            _logger.LogInformation($"Device {device.Id} firmware status: {status}");
+            _logger.LogInformation("Device {DeviceId} firmware status: {FirmwareStatus}", device.Id, status);
             return Ok();
         }
 

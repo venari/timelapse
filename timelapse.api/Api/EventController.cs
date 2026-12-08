@@ -206,7 +206,7 @@ namespace timelapse.api{
 
         [HttpDelete]
         public ActionResult<Event> Delete(int eventId){
-            _logger.LogInformation($"Deleting Event {eventId}...");
+            _logger.LogInformation("Deleting event {EventId}", eventId);
 
             Event Event = _access.VisibleEvents(_appDbContext.Events).FirstOrDefault(e => e.Id == eventId);
 

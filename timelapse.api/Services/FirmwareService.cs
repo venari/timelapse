@@ -80,7 +80,7 @@ public class FirmwareService
         };
         _appDbContext.Firmware.Add(firmware);
         _appDbContext.SaveChanges();
-        _logger.LogInformation($"Firmware {firmware.Id} uploaded: {board} {version}, {image.Length} bytes");
+        _logger.LogInformation("Firmware {FirmwareId} uploaded: {FirmwareBoard} {FirmwareVersion}, {FirmwareBytes} bytes", firmware.Id, board, version, image.Length);
         result.Firmware = firmware;
         return result;
     }

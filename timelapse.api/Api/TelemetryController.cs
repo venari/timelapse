@@ -67,7 +67,7 @@ namespace timelapse.api{
                 UptimeSeconds = model.UptimeSeconds
             };
             _appDbContext.Telemetry.Add(telemetry);
-            DeviceContactHelper.Record(device, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard);
             _appDbContext.SaveChanges();
 
             RecordGpsFixIfNew(device.Id, telemetry);
@@ -132,7 +132,7 @@ namespace timelapse.api{
             }).ToList();
 
             _appDbContext.Telemetry.AddRange(saved);
-            DeviceContactHelper.Record(device, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard);
             _appDbContext.SaveChanges();
 
             // Oldest first, and only when the fix changes - every record between fixes repeats the
@@ -192,7 +192,7 @@ namespace timelapse.api{
 
         [HttpGet("GetTelemetryBetweenDates")]
         public ActionResult<IEnumerable<Telemetry>> GetTelemetryBetweenDates([FromQuery] int deviceId, DateTime startDate, DateTime endDate, bool aggregate = true){
-            _logger.LogInformation($"Get latest telemetry between {startDate} and {endDate}");
+            _logger.LogInformation("Get latest telemetry between {StartDate} and {EndDate}", startDate, endDate);
 
             if(_access.FindVisibleDevice(deviceId) == null){
                 return new NotFoundResult();
