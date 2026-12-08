@@ -23,6 +23,11 @@ const Cameras = lazy(() => import('@/pages/Cameras').then((m) => ({ default: m.C
 const SiteView = lazy(() => import('@/pages/SiteView').then((m) => ({ default: m.SiteView })));
 const Teams = lazy(() => import('@/pages/Teams').then((m) => ({ default: m.Teams })));
 const TeamView = lazy(() => import('@/pages/TeamView').then((m) => ({ default: m.TeamView })));
+const ForgotPassword = lazy(() => import('@/pages/ForgotPassword').then((m) => ({ default: m.ForgotPassword })));
+const ResetPassword = lazy(() => import('@/pages/ResetPassword').then((m) => ({ default: m.ResetPassword })));
+const ConfirmEmail = lazy(() => import('@/pages/ConfirmEmail').then((m) => ({ default: m.ConfirmEmail })));
+const ConfirmEmailChange = lazy(() => import('@/pages/ConfirmEmail').then((m) => ({ default: m.ConfirmEmailChange })));
+const Account = lazy(() => import('@/pages/Account').then((m) => ({ default: m.Account })));
 const AcceptInvite = lazy(() => import('@/pages/AcceptInvite').then((m) => ({ default: m.AcceptInvite })));
 
 const queryClient = new QueryClient({
@@ -49,6 +54,11 @@ function App() {
               </Suspense>
             }
           />
+          {/* Signed-out account pages: password reset and email confirmation links land here. */}
+          <Route path="/forgot-password" element={<Suspense fallback={<PageLoading />}><ForgotPassword /></Suspense>} />
+          <Route path="/reset-password" element={<Suspense fallback={<PageLoading />}><ResetPassword /></Suspense>} />
+          <Route path="/confirm-email" element={<Suspense fallback={<PageLoading />}><ConfirmEmail /></Suspense>} />
+          <Route path="/confirm-email-change" element={<Suspense fallback={<PageLoading />}><ConfirmEmailChange /></Suspense>} />
           <Route
             path="/locate"
             element={
@@ -74,6 +84,7 @@ function App() {
             <Route path="/event/:eventId" element={<EventDetail />} />
             <Route path="/event/:eventId/edit" element={<EventEdit />} />
             <Route path="/firmware-updates" element={<Firmware />} />
+            <Route path="/account" element={<Account />} />
           </Route>
         </FaroRoutes>
       </Router>

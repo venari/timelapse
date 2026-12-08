@@ -3,11 +3,12 @@ using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.UI.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using timelapse.api.Areas.Identity.Data;
+using timelapse.api.Helpers;
 using timelapse.api.Services;
+using timelapse.Services;
 using timelapse.core.models;
 using timelapse.infrastructure;
 
@@ -187,8 +188,8 @@ namespace timelapse.api{
                 _db.SaveChanges();
                 _logger.LogInformation("Team {TeamId}: added existing user {UserId} as {Role} by {By}", id, existing.Id, request.Role, _access.UserId);
 
-                var link = PublicUrl("/dashboard");
-                var sent = await TrySend(existing.Email!, $"You've been added to {team!.Name} on EnviroEyes",
+                var link = Request.PublicUrl(_configuration, "/dashboard");
+                var sent = await _emailSender.TrySendEmailAsync(_logger, existing.Email!, $"You've been added to {team!.Name} on EnviroEyes",
                     $"<p>{Enc(inviter)} has added you to <b>{Enc(team.Name)}</b> on EnviroEyes as {Enc(RoleDescription(request.Role))}.</p>" +
                     $"<p><a href='{Enc(link)}'>Open EnviroEyes</a> and sign in with your existing account to see the team's sites.</p>");
                 return new { added = true, emailSent = sent };
@@ -308,8 +309,8 @@ namespace timelapse.api{
             Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
         private async Task<bool> SendInvite(TeamInvite invite, Team team, string token, string inviter){
-            var link = PublicUrl($"/invite/{token}");
-            var sent = await TrySend(invite.Email, $"You're invited to {team.Name} on EnviroEyes",
+            var link = Request.PublicUrl(_configuration, $"/invite/{token}");
+            var sent = await _emailSender.TrySendEmailAsync(_logger, invite.Email, $"You're invited to {team.Name} on EnviroEyes",
                 $"<p>{Enc(inviter)} has invited you to join <b>{Enc(team.Name)}</b> on EnviroEyes as {Enc(RoleDescription(invite.Role))}.</p>" +
                 $"<p><a href='{Enc(link)}'>Accept the invitation</a> to choose a password and get started.</p>" +
                 $"<p>The link works once and expires on {invite.ExpiresAt:d MMMM yyyy}. If you weren't expecting this, you can ignore it.</p>");
@@ -318,24 +319,6 @@ namespace timelapse.api{
                 _logger.LogWarning("DEV ONLY - invite link for {Email}: {Link}", invite.Email, link);
             }
             return sent;
-        }
-
-        private async Task<bool> TrySend(string to, string subject, string html){
-            try {
-                await _emailSender.SendEmailAsync(to, subject, html);
-                return true;
-            } catch(Exception e){
-                _logger.LogError(e, "Failed to send email to {Email}", to);
-                return false;
-            }
-        }
-
-        // Absolute link for emails. PublicBaseUrl (if configured) beats the request's Host header,
-        // which a caller controls.
-        private string PublicUrl(string path){
-            var configured = _configuration["PublicBaseUrl"];
-            var baseUrl = string.IsNullOrWhiteSpace(configured) ? $"{Request.Scheme}://{Request.Host}" : configured.TrimEnd('/');
-            return baseUrl + path;
         }
 
         private static string RoleDescription(TeamRole role) => role switch {

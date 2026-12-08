@@ -29,8 +29,11 @@ import type {
 // Server error message from a failed call ({ error: "..." } bodies), else the axios message.
 export function errorMessage(error: unknown, fallback = 'Something went wrong'): string {
   if (axios.isAxiosError(error)) {
-    const data = error.response?.data as { error?: string } | undefined;
+    const data = error.response?.data as { error?: string; errors?: Record<string, string[]> } | undefined;
     if (data?.error) return data.error;
+    // ASP.NET model validation (e.g. a malformed email address): { errors: { Field: [messages] } }.
+    const firstValidation = data?.errors && Object.values(data.errors).flat()[0];
+    if (firstValidation) return firstValidation;
     if (error.response?.status === 403) return "You don't have permission to do that.";
     if (error.response?.status === 404) return 'Not found.';
   }
@@ -94,6 +97,38 @@ export const api = {
       }
       throw error;
     }
+  },
+
+  // Account: password reset, email confirmation and settings. The anonymous calls answer the
+  // same whether or not the account exists.
+  async forgotPassword(email: string): Promise<void> {
+    await apiClient.post('/api/Account/ForgotPassword', { email });
+  },
+
+  async resetPassword(email: string, code: string, password: string): Promise<void> {
+    await apiClient.post('/api/Account/ResetPassword', { email, code, password });
+  },
+
+  async confirmEmail(userId: string, code: string): Promise<{ email: string }> {
+    const response = await apiClient.post<{ email: string }>('/api/Account/ConfirmEmail', { userId, code });
+    return response.data;
+  },
+
+  async resendConfirmation(email: string): Promise<void> {
+    await apiClient.post('/api/Account/ResendConfirmation', { email });
+  },
+
+  async confirmEmailChange(userId: string, email: string, code: string): Promise<{ email: string }> {
+    const response = await apiClient.post<{ email: string }>('/api/Account/ConfirmEmailChange', { userId, email, code });
+    return response.data;
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await apiClient.post('/api/Account/ChangePassword', { currentPassword, newPassword });
+  },
+
+  async changeEmail(email: string): Promise<void> {
+    await apiClient.post('/api/Account/ChangeEmail', { email });
   },
 
   // Devices

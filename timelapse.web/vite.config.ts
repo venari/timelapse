@@ -13,12 +13,10 @@ export default defineConfig(({ command }) => ({
   // Only applied for `vite build` (production), not `vite`/`vite preview` - those
   // serve from their own standalone dev server and redirect "/" to `base` itself,
   // which would break the normal `npm run dev` workflow. In production the built
-  // app is embedded into the API's wwwroot so the same ASP.NET host can serve both
-  // the old Razor Pages UI and this app (see Program.cs's MapFallbackToFile routes).
-  // `base` is a fixed, absolute asset prefix distinct from the human-facing routes
-  // (/dashboard, /device, /image-view, /telemetry) so built JS/CSS resolve correctly
-  // no matter which route served index.html, and can't collide with the existing
-  // wwwroot/assets/fontawesome content.
+  // app is embedded into the API's wwwroot and served by the same ASP.NET host (see
+  // Program.cs's MapFallbackToFile routes). `base` is a fixed, absolute asset prefix
+  // distinct from the human-facing routes (/dashboard, /device, ...) so built JS/CSS
+  // resolve correctly no matter which route served index.html.
   base: command === "build" ? "/dist/" : "/",
   build: {
     outDir: "../timelapse.api/wwwroot/dist",

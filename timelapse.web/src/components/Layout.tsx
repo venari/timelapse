@@ -53,15 +53,14 @@ export function Layout() {
             </div>
             {user && (
               <div className="ml-auto flex items-center gap-3">
-{/* Password, email and two-factor settings are still the Identity (Razor) pages. */}
-                <a
-                  href="/Identity/Account/Manage"
+                <Link
+                  to="/account"
                   className="text-sm text-muted-foreground hover:underline"
                   title={`Account settings - ${user.teams.map((t) => `${t.name} (${t.role})`).join(', ')}`}
                 >
                   {user.email}
                   {user.isStaff ? ' · Venari staff' : user.teams.length === 1 ? ` · ${user.teams[0].name}` : ''}
-                </a>
+                </Link>
                 <Button variant="outline" size="sm" onClick={handleLogout}>
                   Log out
                 </Button>
