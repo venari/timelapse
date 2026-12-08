@@ -248,10 +248,7 @@ namespace timelapse.api{
                 return NotFound();
             }
             var t = timestamp.ToUniversalTime();
-            var images = _db.ViewpointImages(id);
-            var image = forwards
-                ? images.Where(i => i.Timestamp >= t).OrderBy(i => i.Timestamp).FirstOrDefault()
-                : images.Where(i => i.Timestamp <= t).OrderByDescending(i => i.Timestamp).FirstOrDefault();
+            var image = _db.ViewpointImageNear(id, t, forwards);
             if(image == null){
                 return NotFound();
             }
@@ -351,10 +348,9 @@ namespace timelapse.api{
         }
 
         private object? LatestImage(int viewpointId) =>
-            _db.ViewpointImages(viewpointId)
-                .OrderByDescending(i => i.Timestamp)
-                .Select(i => new { i.Id, i.Timestamp, i.DeviceId })
-                .FirstOrDefault();
+            _db.ViewpointImageNear(viewpointId, null, forwards: false) is Image i
+                ? new { i.Id, i.Timestamp, i.DeviceId }
+                : null;
 
         private static Dictionary<string, object?> ViewpointSummary(Viewpoint v, CurrentCamera? camera, object? latestImage) => new() {
             ["id"] = v.Id,
