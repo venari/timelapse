@@ -1,4 +1,6 @@
+import { Suspense } from 'react';
 import { Link, Outlet } from 'react-router-dom';
+import { PageLoading } from '@/components/PageLoading';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Camera } from 'lucide-react';
 import { api } from '@/api/client';
@@ -28,18 +30,34 @@ export function Layout() {
             </Link>
             <div className="flex gap-4">
               <Link to="/dashboard" className="text-sm hover:underline">
-                Dashboard
+                Sites
               </Link>
               <Link to="/event" className="text-sm hover:underline">
                 Events
               </Link>
-              <Link to="/firmware-updates" className="text-sm hover:underline">
-                Firmware
+              <Link to="/cameras" className="text-sm hover:underline">
+                Cameras
               </Link>
+              <Link to="/teams" className="text-sm hover:underline">
+                Teams
+              </Link>
+              {user?.isStaff && (
+                <Link to="/firmware-updates" className="text-sm hover:underline">
+                  Firmware
+                </Link>
+              )}
             </div>
             {user && (
               <div className="ml-auto flex items-center gap-3">
-                <span className="text-sm text-muted-foreground">{user.email}</span>
+{/* Password, email and two-factor settings are still the Identity (Razor) pages. */}
+                <a
+                  href="/Identity/Account/Manage"
+                  className="text-sm text-muted-foreground hover:underline"
+                  title={`Account settings - ${user.teams.map((t) => `${t.name} (${t.role})`).join(', ')}`}
+                >
+                  {user.email}
+                  {user.isStaff ? ' · Venari staff' : user.teams.length === 1 ? ` · ${user.teams[0].name}` : ''}
+                </a>
                 <Button variant="outline" size="sm" onClick={handleLogout}>
                   Log out
                 </Button>
@@ -49,7 +67,9 @@ export function Layout() {
         </div>
       </nav>
 
-      <Outlet />
+      <Suspense fallback={<PageLoading />}>
+        <Outlet />
+      </Suspense>
     </div>
   );
 }

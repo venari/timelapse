@@ -270,29 +270,26 @@ public class Device
     //     }
     // }
     
+    // The team that owns this camera - sees its config, telemetry, logs and all its images. Null =
+    // not yet given to a team (e.g. a new board that just registered); only Venari staff see it.
+    // Which site it's on (if any) is CameraAssignments, which can be another team's site.
     [System.Text.Json.Serialization.JsonIgnore]
-    public List<DeviceProjectContract> DeviceProjectContracts { get; } = new List<DeviceProjectContract>();
+    public int? OwnerTeamId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Team? OwnerTeam { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<CameraAssignment> CameraAssignments { get; } = new List<CameraAssignment>();
 
+    // Old hand-entered positions (device_location). No longer written or shown - a camera's
+    // position now belongs to the Viewpoint it's assigned to (the latest of these was copied there
+    // by the AddTeamsAndSites migration). Kept for its history only.
     [System.Text.Json.Serialization.JsonIgnore]
     public List<DeviceLocation> DeviceLocations { get; } = new List<DeviceLocation>();
 
-    // Raw GPS fixes reported over time - see RecordedLocation's comment. JsonIgnore'd same as
-    // DeviceLocations above: fetched via the dedicated GET /api/Devices/{id}/RecordedLocations
+    // Raw GPS fixes reported over time - see RecordedLocation's comment. Not serialised:
+    // fetched via the dedicated GET /api/Devices/{id}/RecordedLocations
     // endpoint (bounded by a days window) rather than inflating every Device payload.
     [System.Text.Json.Serialization.JsonIgnore]
     public List<RecordedLocation> RecordedLocations { get; } = new List<RecordedLocation>();
-
-    [NotMapped]
-    [System.Text.Json.Serialization.JsonIgnore]
-    public DeviceLocation? CurrentLocation {
-        get {
-            var currentLocation = DeviceLocations.OrderByDescending(l => l.Timestamp).FirstOrDefault();
-            return currentLocation;
-        }
-
-        // set {
-        //     DeviceLocations.Add(value);
-        // }
-    }
 }
 

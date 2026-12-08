@@ -13,7 +13,8 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { DeviceLocationMap } from '@/components/DeviceLocationMap';
+import { PlacementLine } from '@/components/PlacementLine';
+import { DeviceOwnerCard } from '@/components/DeviceOwnerCard';
 import { LastSeen } from '@/components/DeviceCard';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { DeviceUpdateRequest } from '@/types';
@@ -31,25 +32,6 @@ function saveErrorMessage(error: unknown): string {
   }
   return error instanceof Error ? error.message : 'Failed to save device';
 }
-
-const locationSchema = z
-  .object({
-    locationMoved: z.boolean(),
-    description: z.string().optional().nullable(),
-    latitude: z.number().optional().nullable(),
-    longitude: z.number().optional().nullable(),
-    heading: z.number().optional().nullable(),
-    pitch: z.number().optional().nullable(),
-    heightMM: z.number().optional().nullable(),
-  })
-  .refine((loc) => (loc.latitude == null) === (loc.longitude == null), {
-    message: 'Latitude and Longitude must both be provided together',
-    path: ['latitude'],
-  })
-  .refine((loc) => loc.latitude == null || !!loc.description, {
-    message: 'Location Description is required',
-    path: ['description'],
-  });
 
 const deviceEditSchema = z.object({
   name: z.string().min(1, 'Name is required'),
@@ -89,7 +71,6 @@ const deviceEditSchema = z.object({
   // 0 = no update (stay on the running firmware), otherwise a Firmware id.
   targetFirmwareId: z.number().int(),
   allowFirmwareOverCellular: z.boolean(),
-  location: locationSchema,
 });
 
 type DeviceEditForm = z.infer<typeof deviceEditSchema>;
@@ -126,18 +107,9 @@ const emptyDefaults: DeviceEditForm = {
   networkConfigRevision: 0,
   targetFirmwareId: 0,
   allowFirmwareOverCellular: true,
-  location: {
-    locationMoved: false,
-    description: '',
-    latitude: null,
-    longitude: null,
-    heading: null,
-    pitch: null,
-    heightMM: null,
-  },
 };
 
-const RECORDED_LOCATIONS_DAYS = 3;
+const RECORDED_LOCATIONS_DAYS = 7;
 
 export function DeviceEdit() {
   const { deviceId } = useParams<{ deviceId: string }>();
@@ -154,14 +126,11 @@ export function DeviceEdit() {
     enabled: !!deviceId,
   });
 
+  const { data: currentUser } = useQuery({ queryKey: ['auth', 'me'], queryFn: api.getCurrentUser });
+
   const { data: firmware, isLoading: firmwareLoading, isError: firmwareError } = useQuery({
     queryKey: ['firmware'],
     queryFn: api.getFirmware,
-  });
-
-  const { data: basemap } = useQuery({
-    queryKey: ['basemap'],
-    queryFn: api.getBasemapConfig,
   });
 
   const { data: recordedLocations } = useQuery({
@@ -175,7 +144,6 @@ export function DeviceEdit() {
     control,
     handleSubmit,
     watch,
-    setValue,
     reset,
     formState: { errors },
   } = useForm<DeviceEditForm>({
@@ -185,12 +153,6 @@ export function DeviceEdit() {
 
   useEffect(() => {
     if (!device) return;
-
-    const currentLocation = device.deviceLocations && device.deviceLocations.length > 0
-      ? [...device.deviceLocations].sort(
-          (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-        )[0]
-      : null;
 
     reset({
       name: device.name,
@@ -224,15 +186,6 @@ export function DeviceEdit() {
       networkConfigRevision: device.networkConfigRevision ?? emptyDefaults.networkConfigRevision,
       targetFirmwareId: device.targetFirmwareId ?? 0,
       allowFirmwareOverCellular: device.allowFirmwareOverCellular ?? emptyDefaults.allowFirmwareOverCellular,
-      location: {
-        locationMoved: false,
-        description: currentLocation?.description ?? '',
-        latitude: currentLocation?.latitude ?? null,
-        longitude: currentLocation?.longitude ?? null,
-        heading: currentLocation?.heading ?? null,
-        pitch: currentLocation?.pitch ?? null,
-        heightMM: currentLocation?.heightMM ?? null,
-      },
     });
   }, [device, reset]);
 
@@ -241,7 +194,7 @@ export function DeviceEdit() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['device', deviceId] });
       queryClient.invalidateQueries({ queryKey: ['devices'] });
-      navigate('/dashboard');
+      navigate(`/device/${deviceId}`);
     },
   });
 
@@ -268,17 +221,6 @@ export function DeviceEdit() {
     !!device?.targetFirmwareId && !firmwareChoices.some((f) => f.id === device.targetFirmwareId);
   const formatUtc = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
 
-  const wideAngle = watch('wideAngle');
-  const latitude = watch('location.latitude') ?? null;
-  const longitude = watch('location.longitude') ?? null;
-  const heading = watch('location.heading') ?? null;
-
-  const pickLocation = (lat: number, lon: number) => {
-    setValue('location.latitude', lat, { shouldValidate: true });
-    setValue('location.longitude', lon, { shouldValidate: true });
-    setValue('location.locationMoved', true);
-  };
-
   if (deviceLoading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
@@ -304,8 +246,10 @@ export function DeviceEdit() {
     <div className="container mx-auto py-8 px-4 max-w-3xl">
       <div className="mb-6">
         <h1 className="text-4xl font-bold mb-2">Edit {device?.name}</h1>
-        <p className="text-muted-foreground">Update device settings, camera configuration, and location</p>
+        <p className="text-muted-foreground">Update device settings, camera configuration and network</p>
       </div>
+
+      {currentUser?.isStaff && device && <DeviceOwnerCard device={device} />}
 
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
         <Card>
@@ -619,98 +563,34 @@ export function DeviceEdit() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Location</CardTitle>
+            <CardTitle>Where it is</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <DeviceLocationMap
-              latitude={latitude}
-              longitude={longitude}
-              heading={heading}
-              wideAngle={wideAngle}
-              basemapUrl={basemap?.url ?? null}
-              recordedLocations={recordedLocations}
-              onLocationPick={pickLocation}
-            />
-
+            {device && <PlacementLine device={device} />}
+            <p className="text-sm text-muted-foreground">
+              A camera's position and direction belong to the site viewpoint it's on - set them on the site page
+              ("Camera position"), where its recent GPS fixes are shown on the map. Everywhere it has ever been is
+              under Location history on its{' '}
+              <Link to={`/device/${deviceId}`} className="text-primary hover:underline">
+                camera page
+              </Link>
+              .
+            </p>
             {recordedLocations && recordedLocations.length > 0 && (
               <div className="space-y-2">
-                <Label>Recently Reported Locations (last {RECORDED_LOCATIONS_DAYS} days)</Label>
-                <p className="text-sm text-muted-foreground">
-                  GPS fixes the device has reported (also shown as blue dots on the map above).
-                  Pick one to use it as the device's location below.
-                </p>
+                <Label>GPS fixes reported in the last {RECORDED_LOCATIONS_DAYS} days</Label>
                 <div className="max-h-48 overflow-y-auto rounded-md border divide-y">
                   {recordedLocations.map((point) => (
-                    <button
-                      key={point.id}
-                      type="button"
-                      onClick={() => pickLocation(point.latitude, point.longitude)}
-                      className="flex w-full items-center justify-between px-3 py-2 text-sm hover:bg-accent"
-                    >
+                    <div key={point.id} className="flex items-center justify-between px-3 py-2 text-sm">
                       <span>{new Date(point.timestamp).toLocaleString()}</span>
                       <span className="text-muted-foreground">
                         {point.latitude.toFixed(6)}, {point.longitude.toFixed(6)}
                       </span>
-                    </button>
+                    </div>
                   ))}
                 </div>
               </div>
             )}
-
-            <div className="flex items-center justify-between">
-              <Label htmlFor="locationMoved">New Location</Label>
-              <Controller
-                name="location.locationMoved"
-                control={control}
-                render={({ field: { value, onChange } }) => (
-                  <Switch id="locationMoved" checked={value} onCheckedChange={onChange} />
-                )}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="locationDescription">Location Description</Label>
-              <Input id="locationDescription" {...register('location.description')} />
-              {errors.location?.description && (
-                <p className="text-sm text-destructive">{errors.location.description.message}</p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="latitude">Latitude</Label>
-                <Input
-                  id="latitude"
-                  type="number"
-                  step="any"
-                  {...register('location.latitude', { valueAsNumber: true })}
-                />
-                {errors.location?.latitude && (
-                  <p className="text-sm text-destructive">{errors.location.latitude.message}</p>
-                )}
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="longitude">Longitude</Label>
-                <Input
-                  id="longitude"
-                  type="number"
-                  step="any"
-                  {...register('location.longitude', { valueAsNumber: true })}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="heading">Heading</Label>
-                <Input id="heading" type="number" {...register('location.heading', { valueAsNumber: true })} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="pitch">Pitch</Label>
-                <Input id="pitch" type="number" {...register('location.pitch', { valueAsNumber: true })} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="heightMM">Height (mm)</Label>
-                <Input id="heightMM" type="number" {...register('location.heightMM', { valueAsNumber: true })} />
-              </div>
-            </div>
           </CardContent>
         </Card>
 

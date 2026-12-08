@@ -13,23 +13,30 @@ namespace timelapse.api{
     [Authorize]
     public class DevicesController{
 
-        public DevicesController(AppDbContext appDbContext, ILogger<DevicesController> logger, DeviceUpdateService deviceUpdateService){
+        public DevicesController(AppDbContext appDbContext, ILogger<DevicesController> logger, DeviceUpdateService deviceUpdateService, AccessService access){
             _appDbContext = appDbContext;
             _logger = logger;
             _deviceUpdateService = deviceUpdateService;
+            _access = access;
         }
+
+        private AccessService _access;
 
         private AppDbContext _appDbContext;
         private ILogger _logger;
         private DeviceUpdateService _deviceUpdateService;
 
+        // Retired cameras are left out unless asked for (the Cameras page's "Retired" tab). Still
+        // scoped: only cameras the user could open by id anyway.
         [HttpGet]
-        public ActionResult<IEnumerable<object>> GetDevices(){
+        public ActionResult<IEnumerable<object>> GetDevices([FromQuery] bool includeRetired = false){
             _logger.LogInformation("Get all devices");
-            var devices = _appDbContext.Devices
-                .Where(d => !d.Retired)
+            var devices = _access.VisibleDevices(_appDbContext.Devices)
+                .Include(d => d.OwnerTeam)
+                .Where(d => includeRetired || !d.Retired)
                 .ToList();
             var deviceIds = devices.Select(d => d.Id).ToList();
+            var placements = GetPlacements(deviceIds);
 
             // Only look at recent telemetry (last 7 days) to avoid loading too much data
             var recentCutoff = DateTime.UtcNow.AddDays(-7);
@@ -42,13 +49,19 @@ namespace timelapse.api{
                 .Select(g => g.OrderByDescending(t => t.Timestamp).First())
                 .ToDictionary(t => t.DeviceId);
 
-            // Get latest image per device (only from last 7 days)
-            var latestImages = _appDbContext.Images
-                .Where(i => deviceIds.Contains(i.DeviceId) && i.Timestamp >= recentCutoff)
-                .ToList()
-                .GroupBy(i => i.DeviceId)
-                .Select(g => g.OrderByDescending(i => i.Timestamp).First())
-                .ToDictionary(i => i.DeviceId);
+            // Latest image per device, however old (retired cameras' last images matter too). One
+            // query per device on the (device_id, timestamp) index - cheap, unlike pulling a week
+            // of images and grouping them in memory.
+            var latestImages = new Dictionary<int, Image>();
+            foreach(var deviceId in deviceIds){
+                var image = _appDbContext.Images
+                    .Where(i => i.DeviceId == deviceId)
+                    .OrderByDescending(i => i.Timestamp)
+                    .FirstOrDefault();
+                if(image != null){
+                    latestImages[deviceId] = image;
+                }
+            }
 
             // Build result
             var result = devices.Select(d => new {
@@ -73,9 +86,13 @@ namespace timelapse.api{
                 d.SetupApDeliveredAt,
                 d.SetupApLastResult,
                 d.SetupApLastResultAt,
+                d.OwnerTeamId,
+                OwnerTeamName = d.OwnerTeam?.Name,
+                CurrentAssignment = placements.GetValueOrDefault(d.Id).Current,
+                LastAssignment = placements.GetValueOrDefault(d.Id).Last,
+                CanManage = _access.CanManageDevice(d),
                 LatestTelemetry = latestTelemetries.ContainsKey(d.Id) ? latestTelemetries[d.Id] : null,
-                LatestImage = latestImages.ContainsKey(d.Id) ? latestImages[d.Id] : null,
-                DeviceLocations = new List<DeviceLocation>()
+                LatestImage = latestImages.ContainsKey(d.Id) ? latestImages[d.Id] : null
             }).ToList();
 
             return result;
@@ -84,7 +101,7 @@ namespace timelapse.api{
         [HttpGet("{id}")]
         public ActionResult<object> GetDevice(int id){
             _logger.LogInformation($"Get device {id}");
-            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            var device = _access.FindVisibleDevice(id);
             
             if (device == null){
                 return new NotFoundResult();
@@ -102,10 +119,10 @@ namespace timelapse.api{
                 .OrderByDescending(i => i.Timestamp)
                 .FirstOrDefault();
 
-            // Get device locations
-            var deviceLocations = _appDbContext.Set<DeviceLocation>()
-                .Where(dl => dl.DeviceId == id)
-                .ToList();
+            var canManage = _access.CanManageDevice(device);
+            var placement = GetPlacements(new List<int> { id }).GetValueOrDefault(id);
+            var ownerTeamName = device.OwnerTeamId == null ? null
+                : _appDbContext.Teams.Where(t => t.Id == device.OwnerTeamId).Select(t => t.Name).FirstOrDefault();
             
             var result = new {
                 device.Id,
@@ -134,12 +151,12 @@ namespace timelapse.api{
                 device.AutoSyncPeriodS,
                 device.ConfigCheckIntervalS,
                 device.ResetSetupApAttempts,
-                // Network config - see Device.WifiEnabled. The password is included here (this
-                // endpoint needs a login) so the edit page can show it.
+                // Network config - see Device.WifiEnabled. The password is included for people who
+                // can edit the camera, so the edit page can show it.
                 device.WifiEnabled,
                 device.CellularEnabled,
                 device.WifiSsid,
-                device.WifiPassword,
+                WifiPassword = canManage ? device.WifiPassword : "",
                 device.NetworkConfigRevision,
                 // Over-the-air updates - see Device.TargetFirmwareId. The Firmware* report fields
                 // are JsonIgnore'd on the entity (kept out of the board's config), so listed here.
@@ -160,21 +177,77 @@ namespace timelapse.api{
                 device.SetupApDeliveredAt,
                 device.SetupApLastResult,
                 device.SetupApLastResultAt,
+                device.OwnerTeamId,
+                OwnerTeamName = ownerTeamName,
+                CurrentAssignment = placement.Current,
+                LastAssignment = placement.Last,
+                CanManage = canManage,
                 LatestTelemetry = latestTelemetry,
-                LatestImage = latestImage,
-                DeviceLocations = deviceLocations
+                LatestImage = latestImage
             };
 
             return result;
         }
 
-        // Raw GPS fixes (see RecordedLocation) for the last `days` days, newest first - the
-        // DeviceEdit page's "recent recorded locations" list, which a technician can promote into
-        // a proper DeviceLocation via PUT above. Not nested inside GetDevice() since it's a
-        // separate, time-bounded query rather than part of the device's own state.
+        // Everywhere this camera has been, for its camera page: its site placements (with each
+        // viewpoint's position and direction, where the user can see that site), every GPS fix it
+        // has reported, and the hand-entered positions from before sites existed (device_location).
+        // Placements on a site the user can't see (e.g. leased to another team) keep their dates
+        // but not where they were.
+        [HttpGet("{id}/LocationHistory")]
+        public ActionResult<object> GetLocationHistory(int id){
+            if(_access.FindVisibleDevice(id) == null){
+                return new NotFoundResult();
+            }
+            var visibleSiteIds = _access.VisibleSites(_appDbContext.Sites).Select(s => s.Id).ToHashSet();
+
+            var placements = _appDbContext.CameraAssignments
+                .Where(a => a.DeviceId == id)
+                .OrderBy(a => a.StartTime)
+                .Select(a => new {
+                    a.Id, a.StartTime, a.EndTime, a.EndReason,
+                    a.ViewpointId, ViewpointName = a.Viewpoint.Name, a.Viewpoint.SiteId, SiteName = a.Viewpoint.Site.Name,
+                    a.Viewpoint.Latitude, a.Viewpoint.Longitude, a.Viewpoint.Heading
+                })
+                .ToList()
+                .Select(a => {
+                    var visible = visibleSiteIds.Contains(a.SiteId);
+                    return new {
+                        AssignmentId = a.Id, a.StartTime, a.EndTime, a.EndReason,
+                        SiteId = visible ? a.SiteId : (int?)null,
+                        SiteName = visible ? a.SiteName : null,
+                        ViewpointId = visible ? a.ViewpointId : (int?)null,
+                        ViewpointName = visible ? a.ViewpointName : null,
+                        Latitude = visible ? a.Latitude : null,
+                        Longitude = visible ? a.Longitude : null,
+                        Heading = visible ? a.Heading : null
+                    };
+                })
+                .ToList();
+
+            var gpsFixes = _appDbContext.RecordedLocations
+                .Where(r => r.DeviceId == id)
+                .OrderBy(r => r.Timestamp)
+                .Select(r => new { r.Latitude, r.Longitude, r.Timestamp })
+                .ToList();
+
+            var manualPositions = _appDbContext.Set<DeviceLocation>()
+                .Where(l => l.DeviceId == id)
+                .OrderBy(l => l.Timestamp)
+                .Select(l => new { l.Latitude, l.Longitude, l.Heading, l.Pitch, l.HeightMM, l.Description, l.Timestamp })
+                .ToList();
+
+            return new { Placements = placements, GpsFixes = gpsFixes, ManualPositions = manualPositions };
+        }
+
+        // Raw GPS fixes (see RecordedLocation) for the last `days` days, newest first - shown on the
+        // camera edit page and the viewpoint map (click one to put the viewpoint there).
         [HttpGet("{id}/RecordedLocations")]
         public ActionResult<IEnumerable<RecordedLocation>> GetRecordedLocations(int id, [FromQuery] int days = 3){
             _logger.LogInformation($"Get recorded locations for device {id}, last {days} days");
+            if(_access.FindVisibleDevice(id) == null){
+                return new NotFoundResult();
+            }
 
             var cutoff = DateTime.UtcNow.AddDays(-days);
 
@@ -193,12 +266,21 @@ namespace timelapse.api{
         public async Task<ActionResult<object>> UpdateDevice(int id, [FromBody] DeviceUpdateRequest request){
             _logger.LogInformation($"Update device {id}");
 
-            var device = _appDbContext.Devices
-                .Include(d => d.DeviceLocations)
-                .FirstOrDefault(d => d.Id == id);
+            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
 
-            if(device == null){
+            if(device == null || !_access.CanViewDevice(device)){
                 return new NotFoundResult();
+            }
+            if(!_access.CanManageDevice(device)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
+            }
+
+            // Where the camera reports to and what firmware it runs are Venari's call: a wrong
+            // ApiUrl hands the camera (and its device secret) to another server, and firmware is
+            // arbitrary code. Team admins' edits leave both as they are.
+            if(!_access.IsStaff){
+                request.ApiUrl = device.ApiUrl;
+                request.TargetFirmwareId = null;
             }
 
             var result = _deviceUpdateService.ApplyUpdate(device, request);
@@ -217,9 +299,12 @@ namespace timelapse.api{
         // outstanding just replaces it. DELETE withdraws an outstanding request.
         [HttpPost("{id}/AdhocCapture")]
         public ActionResult<object> RequestAdhocCapture(int id){
-            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            var device = _access.FindVisibleDevice(id);
             if(device == null){
                 return new NotFoundResult();
+            }
+            if(!_access.CanManageDevice(device)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
             device.AdhocCaptureRequestId++;
             device.AdhocCaptureRequestedAt = DateTime.UtcNow;
@@ -231,9 +316,12 @@ namespace timelapse.api{
 
         [HttpDelete("{id}/AdhocCapture")]
         public ActionResult<object> CancelAdhocCapture(int id){
-            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            var device = _access.FindVisibleDevice(id);
             if(device == null){
                 return new NotFoundResult();
+            }
+            if(!_access.CanManageDevice(device)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
             if(device.AdhocCaptureRequestedAt != null){
                 device.AdhocCaptureRequestedAt = null;
@@ -254,9 +342,12 @@ namespace timelapse.api{
         // DELETE withdraws an outstanding request (not a window that's already open).
         [HttpPost("{id}/SetupAp")]
         public ActionResult<object> RequestSetupAp(int id){
-            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            var device = _access.FindVisibleDevice(id);
             if(device == null){
                 return new NotFoundResult();
+            }
+            if(!_access.CanManageDevice(device)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
             device.SetupApRequestId++;
             device.SetupApRequestedAt = DateTime.UtcNow;
@@ -268,9 +359,12 @@ namespace timelapse.api{
 
         [HttpDelete("{id}/SetupAp")]
         public ActionResult<object> CancelSetupAp(int id){
-            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            var device = _access.FindVisibleDevice(id);
             if(device == null){
                 return new NotFoundResult();
+            }
+            if(!_access.CanManageDevice(device)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
             }
             if(device.SetupApRequestedAt != null){
                 device.SetupApRequestedAt = null;
@@ -384,13 +478,67 @@ namespace timelapse.api{
         private ActionResult? CheckDeviceSecret(Device device, string? deviceSecret) =>
             DeviceSecretHelper.Check(device, deviceSecret, _logger, "NetworkConfig");
 
+        // Where each camera is now (its open assignment) and, if it's in maintenance, where it was
+        // last. Site/viewpoint names are only given for sites the user can see - a camera leased
+        // into another team's site just shows as "assigned" to its owner team.
+        private Dictionary<int, (object? Current, object? Last)> GetPlacements(List<int> deviceIds){
+            var visibleSiteIds = _access.VisibleSites(_appDbContext.Sites).Select(s => s.Id).ToHashSet();
+            var latest = _appDbContext.CameraAssignments
+                .Where(a => deviceIds.Contains(a.DeviceId))
+                .Select(a => new {
+                    a.Id, a.DeviceId, a.ViewpointId, ViewpointName = a.Viewpoint.Name,
+                    a.Viewpoint.SiteId, SiteName = a.Viewpoint.Site.Name,
+                    a.StartTime, a.EndTime, a.EndReason
+                })
+                .ToList()
+                .GroupBy(a => a.DeviceId)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(a => a.StartTime).First());
+
+            var result = new Dictionary<int, (object? Current, object? Last)>();
+            foreach(var (deviceId, a) in latest){
+                bool visible = visibleSiteIds.Contains(a.SiteId);
+                object summary = new {
+                    a.Id,
+                    ViewpointId = visible ? a.ViewpointId : (int?)null,
+                    ViewpointName = visible ? a.ViewpointName : null,
+                    SiteId = visible ? a.SiteId : (int?)null,
+                    SiteName = visible ? a.SiteName : null,
+                    a.StartTime,
+                    a.EndTime,
+                    a.EndReason
+                };
+                result[deviceId] = a.EndTime == null || a.EndTime > DateTime.UtcNow ? (summary, null) : (null, summary);
+            }
+            return result;
+        }
+
+        // Give the camera to another team (or none). Its assignments, images and history are
+        // unchanged - this only changes who sees the camera itself.
+        [HttpPut("{id}/Owner")]
+        [Authorize(Roles = timelapse.api.Data.DbInitializer.RoleName_Admin)]
+        public ActionResult<object> SetOwner(int id, [FromBody] DeviceOwnerRequest request){
+            var device = _appDbContext.Devices.FirstOrDefault(d => d.Id == id);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            if(request.TeamId != null && !_appDbContext.Teams.Any(t => t.Id == request.TeamId)){
+                return new BadRequestObjectResult(new { error = "No such team." });
+            }
+            _logger.LogInformation($"Device {id} owner team {device.OwnerTeamId} -> {request.TeamId}");
+            device.OwnerTeamId = request.TeamId;
+            _appDbContext.SaveChanges();
+            return GetDevice(id);
+        }
+
         [HttpGet("UnregisteredDevices")]
+        [Authorize(Roles = timelapse.api.Data.DbInitializer.RoleName_Admin)]
         public ActionResult<IEnumerable<UnregisteredDevice>> GetUnregisteredDecices(){
             _logger.LogInformation("Get unregistered devices");
             return _appDbContext.UnregisteredDevices.ToList();
         }
 
         [HttpPost]
+        [Authorize(Roles = timelapse.api.Data.DbInitializer.RoleName_Admin)]
         public ActionResult<Device> Post([FromForm] DevicePostModel model){
             _logger.LogInformation("Add device");
             
@@ -398,7 +546,8 @@ namespace timelapse.api{
                 Name = model.Name,
                 SerialNumber = model.SerialNumber,
                 ShortDescription = model.ShortDescription,
-                Description = model.Description
+                Description = model.Description,
+                OwnerTeamId = model.OwnerTeamId
             };
             
             _appDbContext.Devices.Add(device);

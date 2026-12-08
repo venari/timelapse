@@ -28,7 +28,7 @@ export function EventsIndex() {
       <div className="mb-6 flex items-center justify-between">
         <div>
           <h1 className="text-4xl font-bold mb-2">Events</h1>
-          <p className="text-muted-foreground">Notable events captured across your devices</p>
+          <p className="text-muted-foreground">Notable events captured across your sites</p>
         </div>
         <Tabs value={range} onValueChange={(v) => setRange(v as keyof typeof DAY_RANGES)}>
           <TabsList>
@@ -76,7 +76,10 @@ export function EventsIndex() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap mb-1">
-                      <span className="font-semibold">{event.device.name}</span>
+                      <span className="font-semibold">{event.site?.name ?? event.device.name}</span>
+                      {event.viewpoint && event.viewpoint.name !== 'Main' && (
+                        <span className="text-sm text-muted-foreground">{event.viewpoint.name}</span>
+                      )}
                       {event.eventTypes.map((et) => (
                         <Badge key={et.id} variant="secondary">
                           {et.name}

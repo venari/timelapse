@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
-import { api } from '@/api/client';
+import { api, errorMessage } from '@/api/client';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { Loader2, Flag, FlagOff } from 'lucide-react';
-import { ImageScrubber } from '@/components/ImageScrubber';
+import { Loader2 } from 'lucide-react';
+import { EventFramePicker } from '@/components/EventFramePicker';
 import { EventTypeSelector } from '@/components/EventTypeSelector';
 
 export function EventCreate() {
   const { imageId } = useParams<{ imageId: string }>();
+  // Set when coming from a site page: browse that viewpoint's frames (across camera swaps)
+  // rather than one camera's.
+  const [searchParams] = useSearchParams();
+  const viewpointId = searchParams.get('viewpointId') ? Number(searchParams.get('viewpointId')) : null;
   const navigate = useNavigate();
 
   const { data: image, isLoading: imageLoading, error: imageError } = useQuery({
@@ -20,10 +24,19 @@ export function EventCreate() {
     enabled: !!imageId,
   });
 
+  // Heading: the site when we know it, otherwise the camera. A site user may not be able to see
+  // the camera itself (e.g. leased in), so neither lookup is required.
+  const { data: viewpointSite } = useQuery({
+    queryKey: ['sites', false],
+    queryFn: () => api.getSites(false),
+    enabled: viewpointId != null,
+    select: (sites) => sites.find((s) => s.viewpoints.some((v) => v.id === viewpointId)),
+  });
   const { data: device } = useQuery({
     queryKey: ['device', image?.deviceId],
     queryFn: () => api.getDevice(image!.deviceId),
-    enabled: !!image,
+    enabled: !!image && viewpointId == null,
+    retry: false,
   });
 
   const { data: eventTypes } = useQuery({
@@ -100,42 +113,28 @@ export function EventCreate() {
   }
 
   return (
-    <div className="container mx-auto py-8 px-4 max-w-3xl">
+    <div className="container mx-auto py-8 px-4 max-w-5xl">
       <div className="mb-6">
         <h1 className="text-4xl font-bold mb-2">Create Event</h1>
-        <p className="text-muted-foreground">{device?.name}</p>
+        <p className="text-muted-foreground">{viewpointSite?.name ?? device?.name}</p>
+      </div>
+
+      {/* Outside the form: the player has its own buttons and date form. */}
+      <div className="mb-6">
+        <EventFramePicker
+          source={viewpointId != null ? { kind: 'viewpoint', id: viewpointId } : { kind: 'device', id: image!.deviceId }}
+          deviceId={image!.deviceId}
+          around={{ start: image!.timestamp, end: image!.timestamp }}
+          currentImage={currentImage}
+          onNavigate={setCurrentImage}
+          startTime={startTime}
+          endTime={endTime}
+          onStart={setStartTime}
+          onEnd={setEndTime}
+        />
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Browse frames</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <ImageScrubber deviceId={image!.deviceId} currentImage={currentImage} onNavigate={setCurrentImage} />
-            <div className="flex items-center justify-center gap-3">
-              <Button type="button" variant="secondary" onClick={() => setStartTime(currentImage.timestamp)}>
-                <Flag className="h-4 w-4 mr-2" />
-                Mark as Start
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => setEndTime(currentImage.timestamp)}>
-                <FlagOff className="h-4 w-4 mr-2" />
-                Mark as End
-              </Button>
-            </div>
-            <div className="grid grid-cols-2 gap-4 text-sm">
-              <div>
-                <span className="text-muted-foreground">Start: </span>
-                {startTime ? new Date(startTime).toLocaleString() : '—'}
-              </div>
-              <div>
-                <span className="text-muted-foreground">End: </span>
-                {endTime ? new Date(endTime).toLocaleString() : '—'}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
         <Card>
           <CardHeader>
             <CardTitle>Details</CardTitle>
@@ -164,7 +163,7 @@ export function EventCreate() {
         {(validationError || mutation.isError) && (
           <p className="text-sm text-destructive">
             {validationError ||
-              (mutation.error instanceof Error ? mutation.error.message : 'Failed to create event')}
+              errorMessage(mutation.error, 'Failed to create event')}
           </p>
         )}
 

@@ -48,8 +48,12 @@ public class EmailSender : IEmailSender
         // See https://sendgrid.com/docs/User_Guide/Settings/tracking.html
         msg.SetClickTracking(false, false);
         var response = await client.SendEmailAsync(msg);
-        _logger.LogInformation(response.IsSuccessStatusCode 
-                               ? $"Email to {toEmail} queued successfully!"
-                               : $"Failure Email to {toEmail}");
+        if (!response.IsSuccessStatusCode)
+        {
+            // Throw rather than just log, so callers (invites, password reset) know it didn't go.
+            var body = await response.Body.ReadAsStringAsync();
+            throw new InvalidOperationException($"SendGrid rejected the email to {toEmail}: {(int)response.StatusCode} {body}");
+        }
+        _logger.LogInformation($"Email to {toEmail} queued successfully!");
     }
 }

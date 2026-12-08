@@ -62,8 +62,193 @@ export interface Device {
   firmwareUpdateStatusAt?: string | null;
   latestTelemetry?: Telemetry;
   latestImage?: Image;
-  deviceLocations?: DeviceLocation[];
+  // Teams/sites. ownerTeam = who owns the camera. currentAssignment = where it is now (null = in
+  // maintenance; then lastAssignment = where it was last). Site/viewpoint fields are null when
+  // the site belongs to a team the user isn't in (e.g. a camera leased out to a customer).
+  ownerTeamId?: number | null;
+  ownerTeamName?: string | null;
+  currentAssignment?: Placement | null;
+  lastAssignment?: Placement | null;
+  // Whether the user can change this camera (owner-team Admin or Venari staff).
+  canManage?: boolean;
 }
+
+export interface Placement {
+  id: number;
+  viewpointId: number | null;
+  viewpointName: string | null;
+  siteId: number | null;
+  siteName: string | null;
+  startTime: string;
+  endTime: string | null;
+  endReason: string;
+}
+
+// GET /api/Auth/Me
+export type TeamRole = 'Viewer' | 'Member' | 'Admin' | 'Owner';
+
+export interface CurrentUser {
+  email: string;
+  // Venari staff (Identity "Admin" role) - sees and can do everything.
+  isStaff: boolean;
+  teams: { id: number; name: string; role: TeamRole }[];
+}
+
+export interface Team {
+  id: number;
+  name: string;
+  archived: boolean;
+  createdAt: string;
+  memberCount: number;
+  siteCount: number;
+  deviceCount: number;
+  myRole: TeamRole | null;
+}
+
+export interface TeamMemberRow {
+  userId: string;
+  email: string;
+  role: TeamRole;
+  createdAt: string;
+  isMe: boolean;
+  canManage: boolean;
+}
+
+export interface TeamInviteRow {
+  id: number;
+  email: string;
+  role: TeamRole;
+  createdAt: string;
+  expiresAt: string;
+  expired: boolean;
+  canManage: boolean;
+}
+
+// GET /api/Teams/{id} - the team page.
+export interface TeamDetail {
+  id: number;
+  name: string;
+  archived: boolean;
+  createdAt: string;
+  myRole: TeamRole | null;
+  canRename: boolean;
+  canManageMembers: boolean;
+  assignableRoles: TeamRole[];
+  members: TeamMemberRow[];
+  invites: TeamInviteRow[];
+  siteCount: number;
+  deviceCount: number;
+}
+
+// GET /api/Invites/Token/{token} - what the invite link's page shows.
+export interface InviteInfo {
+  email: string;
+  teamName: string;
+  role: TeamRole;
+  expiresAt: string;
+  hasAccount: boolean;
+}
+
+export interface Project {
+  id: number;
+  teamId: number;
+  teamName: string;
+  name: string;
+  description: string;
+  archived: boolean;
+  siteCount: number;
+  canManage: boolean;
+}
+
+// The camera on a viewpoint right now, with the status a site team sees (not its config).
+export interface CurrentCamera {
+  assignmentId: number;
+  deviceId: number;
+  name: string;
+  since: string;
+  lastSeenAt: string | null;
+  batteryPercent: number | null;
+  telemetryAt: string | null;
+  wideAngle: boolean;
+  // "Request photo now" from the site page: allowed for the site's team (Member up) or whoever
+  // manages the camera. The request fields mirror Device.adhocCaptureRequestedAt/DeliveredAt.
+  canRequestPhoto: boolean;
+  adhocCaptureRequestedAt: string | null;
+  adhocCaptureDeliveredAt: string | null;
+}
+
+export interface Viewpoint {
+  id: number;
+  siteId: number;
+  name: string;
+  description: string;
+  sortOrder: number;
+  latitude: number | null;
+  longitude: number | null;
+  heading: number | null;
+  pitch: number | null;
+  heightMM: number | null;
+  archived: boolean;
+  currentCamera: CurrentCamera | null;
+  latestImage: { id: number; timestamp: string; deviceId: number } | null;
+  // GET /api/Sites/{id} only: every camera that has been here, oldest first.
+  assignments?: Assignment[];
+}
+
+export interface Site {
+  id: number;
+  name: string;
+  description: string;
+  latitude: number | null;
+  longitude: number | null;
+  archived: boolean;
+  createdAt?: string;
+  teamId: number;
+  teamName: string;
+  projectId: number | null;
+  projectName: string | null;
+  canManage: boolean;
+  viewpoints: Viewpoint[];
+}
+
+export interface Assignment {
+  id: number;
+  deviceId: number;
+  deviceName: string;
+  viewpointId: number | null;
+  viewpointName?: string | null;
+  siteId?: number | null;
+  siteName?: string | null;
+  startTime: string;
+  endTime: string | null;
+  endReason: string;
+  createdAt?: string;
+}
+
+export interface SiteRequest {
+  teamId: number;
+  projectId: number | null;
+  name: string;
+  description: string;
+  latitude: number | null;
+  longitude: number | null;
+  archived: boolean;
+}
+
+export interface ViewpointRequest {
+  name: string;
+  description: string;
+  sortOrder: number;
+  latitude: number | null;
+  longitude: number | null;
+  heading: number | null;
+  pitch: number | null;
+  heightMM: number | null;
+  archived: boolean;
+}
+
+// Where a set of images comes from: a camera's own feed, or a viewpoint's (across swaps).
+export type ImageSource = { kind: 'device'; id: number } | { kind: 'viewpoint'; id: number };
 
 export interface Telemetry {
   id: number;
@@ -98,36 +283,43 @@ export interface Image {
   deviceId: number;
 }
 
-export interface DeviceLocation {
-  id: number;
-  deviceId: number;
-  latitude: number;
-  longitude: number;
-  timestamp: string;
-  heading?: number | null;
-  pitch?: number | null;
-  heightMM?: number | null;
-  description?: string | null;
+// GET /api/Devices/{id}/LocationHistory - everywhere a camera has been.
+export interface LocationHistory {
+  // Site stints, oldest first. Site/viewpoint fields are null for a site the user can't see.
+  placements: {
+    assignmentId: number;
+    startTime: string;
+    endTime: string | null;
+    endReason: string;
+    siteId: number | null;
+    siteName: string | null;
+    viewpointId: number | null;
+    viewpointName: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    heading: number | null;
+  }[];
+  gpsFixes: { latitude: number; longitude: number; timestamp: string }[];
+  // Hand-entered positions from before sites existed (device_location).
+  manualPositions: {
+    latitude: number;
+    longitude: number;
+    heading: number | null;
+    pitch: number | null;
+    heightMM: number | null;
+    description: string | null;
+    timestamp: string;
+  }[];
 }
 
-// A raw GPS fix reported by the device (see timelapse.core's RecordedLocation) - distinct from
-// DeviceLocation, which is the curated location a technician has confirmed for the device.
+// A raw GPS fix reported by the device (see timelapse.core's RecordedLocation). A camera's
+// confirmed position and direction live on the site Viewpoint it's assigned to.
 export interface RecordedLocation {
   id: number;
   deviceId: number;
   latitude: number;
   longitude: number;
   timestamp: string;
-}
-
-export interface DeviceLocationUpdateRequest {
-  locationMoved: boolean;
-  description?: string | null;
-  latitude?: number | null;
-  longitude?: number | null;
-  heading?: number | null;
-  pitch?: number | null;
-  heightMM?: number | null;
 }
 
 export interface DeviceUpdateRequest {
@@ -163,7 +355,6 @@ export interface DeviceUpdateRequest {
   allowFirmwareOverCellular?: boolean;
   // null/undefined = unchanged, 0 = no update, otherwise a Firmware id.
   targetFirmwareId?: number | null;
-  location?: DeviceLocationUpdateRequest | null;
 }
 
 export interface DeviceRef {
@@ -198,6 +389,9 @@ export interface EventSummary {
   description?: string | null;
   createdDate: string;
   device: { id: number; name: string; description?: string | null };
+  // Where it happened; null for an event on a camera that was in maintenance.
+  site: { id: number; name: string } | null;
+  viewpoint: { id: number; name: string } | null;
   eventTypes: EventType[];
   startImage: Image | null;
   endImage: Image | null;
@@ -207,7 +401,8 @@ export interface EventSummary {
 export interface EventDetail extends EventSummary {
   lastEditedDate: string;
   lastEditedBy: string;
-  eventImages: { id: number; timestamp: string; blobUri: string }[];
+  canEdit: boolean;
+  eventImages: { id: number; timestamp: string; blobUri: string; deviceId: number }[];
 }
 
 export interface CreateEventRequest {

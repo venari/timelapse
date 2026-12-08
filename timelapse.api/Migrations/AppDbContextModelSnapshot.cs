@@ -289,6 +289,56 @@ namespace timelapse.api.Migrations
                     b.ToTable("AspNetUsers", (string)null);
                 });
 
+            modelBuilder.Entity("timelapse.core.models.CameraAssignment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("CreatedByUserId")
+                        .HasColumnType("text")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<int>("DeviceId")
+                        .HasColumnType("integer")
+                        .HasColumnName("device_id");
+
+                    b.Property<string>("EndReason")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("end_reason");
+
+                    b.Property<DateTime?>("EndTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("end_time");
+
+                    b.Property<DateTime>("StartTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("start_time");
+
+                    b.Property<int>("ViewpointId")
+                        .HasColumnType("integer")
+                        .HasColumnName("viewpoint_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_camera_assignments");
+
+                    b.HasIndex("DeviceId", "StartTime")
+                        .HasDatabaseName("ix_camera_assignments_device_id_start_time");
+
+                    b.HasIndex("ViewpointId", "StartTime")
+                        .HasDatabaseName("ix_camera_assignments_viewpoint_id_start_time");
+
+                    b.ToTable("camera_assignments", (string)null);
+                });
+
             modelBuilder.Entity("timelapse.core.models.Device", b =>
                 {
                     b.Property<int>("Id")
@@ -409,6 +459,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("network_config_revision");
 
+                    b.Property<int?>("OwnerTeamId")
+                        .HasColumnType("integer")
+                        .HasColumnName("owner_team_id");
+
                     b.Property<bool>("PowerOff")
                         .HasColumnType("boolean")
                         .HasColumnName("power_off");
@@ -510,6 +564,9 @@ namespace timelapse.api.Migrations
                     b.HasKey("Id")
                         .HasName("pk_devices");
 
+                    b.HasIndex("OwnerTeamId")
+                        .HasDatabaseName("ix_devices_owner_team_id");
+
                     b.HasIndex("TargetFirmwareId")
                         .HasDatabaseName("ix_devices_target_firmware_id");
 
@@ -567,43 +624,6 @@ namespace timelapse.api.Migrations
                     b.ToTable("device_location", (string)null);
                 });
 
-            modelBuilder.Entity("timelapse.core.models.DeviceProjectContract", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasColumnName("id");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
-
-                    b.Property<int>("DeviceId")
-                        .HasColumnType("integer")
-                        .HasColumnName("device_id");
-
-                    b.Property<DateTime>("EndDate")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("end_date");
-
-                    b.Property<int>("ProjectId")
-                        .HasColumnType("integer")
-                        .HasColumnName("project_id");
-
-                    b.Property<DateTime>("StartDate")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("start_date");
-
-                    b.HasKey("Id")
-                        .HasName("pk_device_project_contracts");
-
-                    b.HasIndex("DeviceId")
-                        .HasDatabaseName("ix_device_project_contracts_device_id");
-
-                    b.HasIndex("ProjectId")
-                        .HasDatabaseName("ix_device_project_contracts_project_id");
-
-                    b.ToTable("device_project_contracts", (string)null);
-                });
-
             modelBuilder.Entity("timelapse.core.models.Event", b =>
                 {
                     b.Property<int>("Id")
@@ -656,6 +676,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("start_time");
 
+                    b.Property<int?>("ViewpointId")
+                        .HasColumnType("integer")
+                        .HasColumnName("viewpoint_id");
+
                     b.HasKey("Id")
                         .HasName("pk_events");
 
@@ -667,6 +691,9 @@ namespace timelapse.api.Migrations
 
                     b.HasIndex("StartImageId")
                         .HasDatabaseName("ix_events_start_image_id");
+
+                    b.HasIndex("ViewpointId")
+                        .HasDatabaseName("ix_events_viewpoint_id");
 
                     b.ToTable("events", (string)null);
                 });
@@ -814,76 +841,13 @@ namespace timelapse.api.Migrations
                     b.HasKey("Id")
                         .HasName("pk_images");
 
-                    b.HasIndex("DeviceId")
-                        .HasDatabaseName("ix_images_device_id");
-
                     b.HasIndex("Timestamp")
                         .HasDatabaseName("ix_images_timestamp");
 
+                    b.HasIndex("DeviceId", "Timestamp")
+                        .HasDatabaseName("ix_images_device_id_timestamp");
+
                     b.ToTable("images", (string)null);
-                });
-
-            modelBuilder.Entity("timelapse.core.models.Organisation", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasColumnName("id");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasColumnType("text")
-                        .HasColumnName("name");
-
-                    b.Property<bool>("SoftDeleteFlag")
-                        .HasColumnType("boolean")
-                        .HasColumnName("soft_delete_flag");
-
-                    b.HasKey("Id")
-                        .HasName("pk_organisations");
-
-                    b.ToTable("organisations", (string)null);
-                });
-
-            modelBuilder.Entity("timelapse.core.models.OrganisationUserJoinEntry", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasColumnName("id");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
-
-                    b.Property<DateTime>("CreationDate")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("creation_date");
-
-                    b.Property<bool>("OrganisationAdmin")
-                        .HasColumnType("boolean")
-                        .HasColumnName("organisation_admin");
-
-                    b.Property<int>("OrganisationId")
-                        .HasColumnType("integer")
-                        .HasColumnName("organisation_id");
-
-                    b.Property<bool>("OrganisationOwner")
-                        .HasColumnType("boolean")
-                        .HasColumnName("organisation_owner");
-
-                    b.Property<string>("UserId")
-                        .IsRequired()
-                        .HasColumnType("text")
-                        .HasColumnName("user_id");
-
-                    b.HasKey("Id")
-                        .HasName("pk_organisation_user_join_entry");
-
-                    b.HasIndex("OrganisationId")
-                        .HasDatabaseName("ix_organisation_user_join_entry_organisation_id");
-
-                    b.ToTable("organisation_user_join_entry", (string)null);
                 });
 
             modelBuilder.Entity("timelapse.core.models.Project", b =>
@@ -895,20 +859,29 @@ namespace timelapse.api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean")
+                        .HasColumnName("archived");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("name");
 
-                    b.Property<int>("OrganisationId")
+                    b.Property<int>("TeamId")
                         .HasColumnType("integer")
-                        .HasColumnName("organisation_id");
+                        .HasColumnName("team_id");
 
                     b.HasKey("Id")
                         .HasName("pk_projects");
 
-                    b.HasIndex("OrganisationId")
-                        .HasDatabaseName("ix_projects_organisation_id");
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_projects_team_id");
 
                     b.ToTable("projects", (string)null);
                 });
@@ -945,6 +918,181 @@ namespace timelapse.api.Migrations
                         .HasDatabaseName("ix_recorded_locations_device_id_timestamp");
 
                     b.ToTable("recorded_locations", (string)null);
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Site", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean")
+                        .HasColumnName("archived");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<int?>("ProjectId")
+                        .HasColumnType("integer")
+                        .HasColumnName("project_id");
+
+                    b.Property<int>("TeamId")
+                        .HasColumnType("integer")
+                        .HasColumnName("team_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_sites");
+
+                    b.HasIndex("ProjectId")
+                        .HasDatabaseName("ix_sites_project_id");
+
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_sites_team_id");
+
+                    b.ToTable("sites", (string)null);
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Team", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean")
+                        .HasColumnName("archived");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.HasKey("Id")
+                        .HasName("pk_teams");
+
+                    b.ToTable("teams", (string)null);
+                });
+
+            modelBuilder.Entity("timelapse.core.models.TeamInvite", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime?>("AcceptedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("accepted_at");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("email");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("InvitedByUserId")
+                        .HasColumnType("text")
+                        .HasColumnName("invited_by_user_id");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("role");
+
+                    b.Property<int>("TeamId")
+                        .HasColumnType("integer")
+                        .HasColumnName("team_id");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("Id")
+                        .HasName("pk_team_invites");
+
+                    b.HasIndex("InvitedByUserId")
+                        .HasDatabaseName("ix_team_invites_invited_by_user_id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique()
+                        .HasDatabaseName("ix_team_invites_token_hash");
+
+                    b.HasIndex("TeamId", "Email")
+                        .HasDatabaseName("ix_team_invites_team_id_email");
+
+                    b.ToTable("team_invites", (string)null);
+                });
+
+            modelBuilder.Entity("timelapse.core.models.TeamMember", b =>
+                {
+                    b.Property<int>("TeamId")
+                        .HasColumnType("integer")
+                        .HasColumnName("team_id");
+
+                    b.Property<string>("UserId")
+                        .HasColumnType("text")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("role");
+
+                    b.HasKey("TeamId", "UserId")
+                        .HasName("pk_team_members");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_team_members_user_id");
+
+                    b.ToTable("team_members", (string)null);
                 });
 
             modelBuilder.Entity("timelapse.core.models.Telemetry", b =>
@@ -1032,6 +1180,66 @@ namespace timelapse.api.Migrations
                     b.ToTable("unregistered_devices", (string)null);
                 });
 
+            modelBuilder.Entity("timelapse.core.models.Viewpoint", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean")
+                        .HasColumnName("archived");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<int?>("Heading")
+                        .HasColumnType("integer")
+                        .HasColumnName("heading");
+
+                    b.Property<int?>("HeightMM")
+                        .HasColumnType("integer")
+                        .HasColumnName("height_mm");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<int?>("Pitch")
+                        .HasColumnType("integer")
+                        .HasColumnName("pitch");
+
+                    b.Property<int>("SiteId")
+                        .HasColumnType("integer")
+                        .HasColumnName("site_id");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("integer")
+                        .HasColumnName("sort_order");
+
+                    b.HasKey("Id")
+                        .HasName("pk_viewpoints");
+
+                    b.HasIndex("SiteId")
+                        .HasDatabaseName("ix_viewpoints_site_id");
+
+                    b.ToTable("viewpoints", (string)null);
+                });
+
             modelBuilder.Entity("EventEventType", b =>
                 {
                     b.HasOne("timelapse.core.models.EventType", null)
@@ -1106,13 +1314,42 @@ namespace timelapse.api.Migrations
                         .HasConstraintName("fk_asp_net_user_tokens_asp_net_users_user_id");
                 });
 
+            modelBuilder.Entity("timelapse.core.models.CameraAssignment", b =>
+                {
+                    b.HasOne("timelapse.core.models.Device", "Device")
+                        .WithMany("CameraAssignments")
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_camera_assignments_devices_device_id");
+
+                    b.HasOne("timelapse.core.models.Viewpoint", "Viewpoint")
+                        .WithMany("CameraAssignments")
+                        .HasForeignKey("ViewpointId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_camera_assignments_viewpoints_viewpoint_id");
+
+                    b.Navigation("Device");
+
+                    b.Navigation("Viewpoint");
+                });
+
             modelBuilder.Entity("timelapse.core.models.Device", b =>
                 {
+                    b.HasOne("timelapse.core.models.Team", "OwnerTeam")
+                        .WithMany("Devices")
+                        .HasForeignKey("OwnerTeamId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_devices_team_owner_team_id");
+
                     b.HasOne("timelapse.core.models.Firmware", "TargetFirmware")
                         .WithMany()
                         .HasForeignKey("TargetFirmwareId")
                         .OnDelete(DeleteBehavior.SetNull)
                         .HasConstraintName("fk_devices_firmware_target_firmware_id");
+
+                    b.Navigation("OwnerTeam");
 
                     b.Navigation("TargetFirmware");
                 });
@@ -1127,27 +1364,6 @@ namespace timelapse.api.Migrations
                         .HasConstraintName("fk_device_location_device_device_id");
 
                     b.Navigation("Device");
-                });
-
-            modelBuilder.Entity("timelapse.core.models.DeviceProjectContract", b =>
-                {
-                    b.HasOne("timelapse.core.models.Device", "Device")
-                        .WithMany("DeviceProjectContracts")
-                        .HasForeignKey("DeviceId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("fk_device_project_contracts_devices_device_id");
-
-                    b.HasOne("timelapse.core.models.Project", "Project")
-                        .WithMany("DeviceProjectContracts")
-                        .HasForeignKey("ProjectId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("fk_device_project_contracts_projects_project_id");
-
-                    b.Navigation("Device");
-
-                    b.Navigation("Project");
                 });
 
             modelBuilder.Entity("timelapse.core.models.Event", b =>
@@ -1173,11 +1389,19 @@ namespace timelapse.api.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_events_images_start_image_id");
 
+                    b.HasOne("timelapse.core.models.Viewpoint", "Viewpoint")
+                        .WithMany("Events")
+                        .HasForeignKey("ViewpointId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_events_viewpoints_viewpoint_id");
+
                     b.Navigation("Device");
 
                     b.Navigation("EndImage");
 
                     b.Navigation("StartImage");
+
+                    b.Navigation("Viewpoint");
                 });
 
             modelBuilder.Entity("timelapse.core.models.EventComment", b =>
@@ -1204,28 +1428,16 @@ namespace timelapse.api.Migrations
                     b.Navigation("Device");
                 });
 
-            modelBuilder.Entity("timelapse.core.models.OrganisationUserJoinEntry", b =>
-                {
-                    b.HasOne("timelapse.core.models.Organisation", "Organisation")
-                        .WithMany("OrganisationUserJoinEntries")
-                        .HasForeignKey("OrganisationId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("fk_organisation_user_join_entry_organisation_organisation_id");
-
-                    b.Navigation("Organisation");
-                });
-
             modelBuilder.Entity("timelapse.core.models.Project", b =>
                 {
-                    b.HasOne("timelapse.core.models.Organisation", "Organisation")
+                    b.HasOne("timelapse.core.models.Team", "Team")
                         .WithMany("Projects")
-                        .HasForeignKey("OrganisationId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_projects_organisation_organisation_id");
+                        .HasConstraintName("fk_projects_teams_team_id");
 
-                    b.Navigation("Organisation");
+                    b.Navigation("Team");
                 });
 
             modelBuilder.Entity("timelapse.core.models.RecordedLocation", b =>
@@ -1240,6 +1452,63 @@ namespace timelapse.api.Migrations
                     b.Navigation("Device");
                 });
 
+            modelBuilder.Entity("timelapse.core.models.Site", b =>
+                {
+                    b.HasOne("timelapse.core.models.Project", "Project")
+                        .WithMany("Sites")
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_sites_projects_project_id");
+
+                    b.HasOne("timelapse.core.models.Team", "Team")
+                        .WithMany("Sites")
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_sites_teams_team_id");
+
+                    b.Navigation("Project");
+
+                    b.Navigation("Team");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.TeamInvite", b =>
+                {
+                    b.HasOne("timelapse.api.Areas.Identity.Data.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("InvitedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_team_invites_asp_net_users_invited_by_user_id");
+
+                    b.HasOne("timelapse.core.models.Team", "Team")
+                        .WithMany("Invites")
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_team_invites_teams_team_id");
+
+                    b.Navigation("Team");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.TeamMember", b =>
+                {
+                    b.HasOne("timelapse.core.models.Team", "Team")
+                        .WithMany("Members")
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_team_members_teams_team_id");
+
+                    b.HasOne("timelapse.api.Areas.Identity.Data.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_team_members_asp_net_users_user_id");
+
+                    b.Navigation("Team");
+                });
+
             modelBuilder.Entity("timelapse.core.models.Telemetry", b =>
                 {
                     b.HasOne("timelapse.core.models.Device", "Device")
@@ -1252,11 +1521,23 @@ namespace timelapse.api.Migrations
                     b.Navigation("Device");
                 });
 
+            modelBuilder.Entity("timelapse.core.models.Viewpoint", b =>
+                {
+                    b.HasOne("timelapse.core.models.Site", "Site")
+                        .WithMany("Viewpoints")
+                        .HasForeignKey("SiteId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_viewpoints_sites_site_id");
+
+                    b.Navigation("Site");
+                });
+
             modelBuilder.Entity("timelapse.core.models.Device", b =>
                 {
-                    b.Navigation("DeviceLocations");
+                    b.Navigation("CameraAssignments");
 
-                    b.Navigation("DeviceProjectContracts");
+                    b.Navigation("DeviceLocations");
 
                     b.Navigation("Events");
 
@@ -1272,16 +1553,34 @@ namespace timelapse.api.Migrations
                     b.Navigation("Comments");
                 });
 
-            modelBuilder.Entity("timelapse.core.models.Organisation", b =>
-                {
-                    b.Navigation("OrganisationUserJoinEntries");
-
-                    b.Navigation("Projects");
-                });
-
             modelBuilder.Entity("timelapse.core.models.Project", b =>
                 {
-                    b.Navigation("DeviceProjectContracts");
+                    b.Navigation("Sites");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Site", b =>
+                {
+                    b.Navigation("Viewpoints");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Team", b =>
+                {
+                    b.Navigation("Devices");
+
+                    b.Navigation("Invites");
+
+                    b.Navigation("Members");
+
+                    b.Navigation("Projects");
+
+                    b.Navigation("Sites");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Viewpoint", b =>
+                {
+                    b.Navigation("CameraAssignments");
+
+                    b.Navigation("Events");
                 });
 #pragma warning restore 612, 618
         }

@@ -81,6 +81,12 @@ export function Login() {
               {isSubmitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               Sign in
             </Button>
+            <p className="text-center text-sm">
+              {/* Still the Identity (Razor) page - it emails a reset link. */}
+              <a href="/Identity/Account/ForgotPassword" className="text-muted-foreground hover:underline">
+                Forgot your password?
+              </a>
+            </p>
           </form>
         </CardContent>
       </Card>

@@ -37,6 +37,13 @@ public class Event
     public int DeviceId {get; set;}
     public Device Device {get; set;}
 
+    // Where it happened - what site users see it under. DeviceId above is the camera that
+    // captured it. Null only for events on a camera that was in maintenance (no assignment) at
+    // StartTime; set from the camera's assignment when the event is created.
+    public int? ViewpointId {get; set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Viewpoint? Viewpoint {get; set;}
+
     public List<EventComment> Comments {get; set;} = new List<EventComment>();
 
     // public int EventTypeId {get; set;}

@@ -6,8 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
-import { Loader2, Flag, FlagOff } from 'lucide-react';
-import { ImageScrubber } from '@/components/ImageScrubber';
+import { Loader2 } from 'lucide-react';
+import { EventFramePicker } from '@/components/EventFramePicker';
 import { EventTypeSelector } from '@/components/EventTypeSelector';
 
 export function EventEdit() {
@@ -103,42 +103,28 @@ export function EventEdit() {
   }
 
   return (
-    <div className="container mx-auto py-8 px-4 max-w-3xl">
+    <div className="container mx-auto py-8 px-4 max-w-5xl">
       <div className="mb-6">
         <h1 className="text-4xl font-bold mb-2">Edit Event</h1>
-        <p className="text-muted-foreground">{event.device.name}</p>
+        <p className="text-muted-foreground">{event.site?.name ?? event.device.name}</p>
+      </div>
+
+      {/* Outside the form: the player has its own buttons and date form. */}
+      <div className="mb-6">
+        <EventFramePicker
+          source={event.viewpoint ? { kind: 'viewpoint', id: event.viewpoint.id } : { kind: 'device', id: event.device.id }}
+          deviceId={event.device.id}
+          around={{ start: event.startTime, end: event.endTime }}
+          currentImage={currentImage}
+          onNavigate={setCurrentImage}
+          startTime={startTime}
+          endTime={endTime}
+          onStart={setStartTime}
+          onEnd={setEndTime}
+        />
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>Browse frames</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <ImageScrubber deviceId={event.device.id} currentImage={currentImage} onNavigate={setCurrentImage} />
-            <div className="flex items-center justify-center gap-3">
-              <Button type="button" variant="secondary" onClick={() => setStartTime(currentImage.timestamp)}>
-                <Flag className="h-4 w-4 mr-2" />
-                Mark as Start
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => setEndTime(currentImage.timestamp)}>
-                <FlagOff className="h-4 w-4 mr-2" />
-                Mark as End
-              </Button>
-            </div>
-            <div className="grid grid-cols-2 gap-4 text-sm">
-              <div>
-                <span className="text-muted-foreground">Start: </span>
-                {startTime ? new Date(startTime).toLocaleString() : '—'}
-              </div>
-              <div>
-                <span className="text-muted-foreground">End: </span>
-                {endTime ? new Date(endTime).toLocaleString() : '—'}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
         <Card>
           <CardHeader>
             <CardTitle>Details</CardTitle>

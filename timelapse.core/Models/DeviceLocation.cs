@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace timelapse.core.models;
 
+// Legacy: hand-entered installed position. No longer written or read - see Device.DeviceLocations.
 public class DeviceLocation
 {
     public int Id {get; set;}

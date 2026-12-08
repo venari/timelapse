@@ -8,9 +8,9 @@ namespace timelapse.core.models;
 // (TelemetryController dedupes on Timestamp before inserting, since the device re-sends the same
 // cached fix in every Telemetry post between GeoIntervalS-paced fixes).
 //
-// Deliberately separate from DeviceLocation, which is the curated/confirmed location shown on the
-// map and used for heading/FOV - a device technician promotes one of these into a DeviceLocation
-// by hand (see DeviceEdit) rather than every raw fix silently becoming the device's location.
+// Deliberately not the camera's position: that's set by hand on the site Viewpoint it's assigned
+// to (the viewpoint map shows these fixes to click on), rather than every raw fix silently moving
+// the camera.
 public class RecordedLocation
 {
     public int Id {get; set;}

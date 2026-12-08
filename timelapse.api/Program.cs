@@ -29,6 +29,28 @@ builder.Services.ConfigureApplicationCookie(options =>
 {
     options.Cookie.SameSite = SameSiteMode.None;
     options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    // API calls get a plain 401/403 instead of a redirect to the Identity login/access-denied
+    // page - the React app's axios interceptor sends the user to its own login on 401.
+    options.Events.OnRedirectToLogin = context =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api"))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        }
+        context.Response.Redirect(context.RedirectUri);
+        return Task.CompletedTask;
+    };
+    options.Events.OnRedirectToAccessDenied = context =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api"))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        }
+        context.Response.Redirect(context.RedirectUri);
+        return Task.CompletedTask;
+    };
 });
 
 
@@ -72,6 +94,8 @@ builder.Services.AddControllers()
 builder.Services.AddDbContext<AppDbContext>();
 builder.Services.AddScoped<timelapse.api.Services.DeviceUpdateService>();
 builder.Services.AddScoped<timelapse.api.Services.FirmwareService>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<timelapse.api.Services.AccessService>();
 
 builder.Services.AddTransient<IEmailSender, EmailSender>();
 builder.Services.Configure<AuthMessageSenderOptions>(builder.Configuration);
@@ -100,6 +124,24 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+// AddDefaultIdentity ships built-in versions of these pages, and deleting our scaffolded copies
+// just brings the built-in ones back - including an open, anonymous Register page. Accounts are
+// only created by accepting a team invitation (TeamMembersController), and there are no external
+// login providers, so refuse them outright.
+string[] disabledIdentityPages = {
+    "/Identity/Account/Register",
+    "/Identity/Account/RegisterConfirmation",
+    "/Identity/Account/ExternalLogin",
+    "/Identity/Account/Manage/ExternalLogins",
+};
+app.Use(async (context, next) => {
+    if (disabledIdentityPages.Any(p => context.Request.Path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase))) {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+    await next();
+});
+
 app.UseStaticFiles();
 
 app.UseCors("AllowReactApp");
@@ -110,28 +152,26 @@ app.UseAuthorization();
 
 app.MapRazorPages();
 
-// The React app (timelapse.web) is now the default UI. The old Razor Pages Index
-// page moved to /legacy (see Pages/Index.cshtml's @page directive) so it stays
-// fully reachable; every other old URL is untouched.
+// The React app (timelapse.web) is the UI. The only Razor Pages left are the Identity
+// account pages (Areas/Identity) and the error page.
 app.MapGet("/", () => Results.Redirect("/dashboard"));
 
 app.MapFallbackToFile("/dashboard", "dist/index.html");
 app.MapFallbackToFile("/dashboard/{*path}", "dist/index.html");
 app.MapFallbackToFile("/device/{*path}", "dist/index.html");
+app.MapFallbackToFile("/site/{*path}", "dist/index.html");
+app.MapFallbackToFile("/cameras", "dist/index.html");
+app.MapFallbackToFile("/teams", "dist/index.html");
+app.MapFallbackToFile("/team/{*path}", "dist/index.html");
+app.MapFallbackToFile("/invite/{*path}", "dist/index.html");
 app.MapFallbackToFile("/image-view/{*path}", "dist/index.html");
 app.MapFallbackToFile("/telemetry/{*path}", "dist/index.html");
 app.MapFallbackToFile("/logs/{*path}", "dist/index.html");
 app.MapFallbackToFile("/login", "dist/index.html");
 // Public installer helper - copies phone GPS coords for the camera setup-AP page.
 app.MapFallbackToFile("/locate", "dist/index.html");
-// "event" (singular) deliberately, not "events" - the old Razor "Events" folder's
-// Index page has an implicit bare-folder alias plus its own optional int route
-// parameter, so (combined with ASP.NET's case-insensitive routing) "/events" and
-// "/events/{number}" already resolve to that old page; "event" never collides with it.
 app.MapFallbackToFile("/event", "dist/index.html");
 app.MapFallbackToFile("/event/{*path}", "dist/index.html");
-// "firmware-updates", not "firmware", for the same reason: the Razor Firmware page owns
-// "/firmware" (case-insensitively).
 app.MapFallbackToFile("/firmware-updates", "dist/index.html");
 
 app.MapSwagger();
@@ -151,7 +191,7 @@ try
         var context = services.GetRequiredService<AppDbContext>();    
         var userManager = services.GetRequiredService<UserManager<AppUser>>();
         var roleManager = services.GetRequiredService<RoleManager<IdentityRole>>();
-        DbInitializer.Initialize(context, userManager, roleManager);
+        DbInitializer.Initialize(context, userManager, roleManager, builder.Configuration);
     }
 }
 catch (Exception ex)
