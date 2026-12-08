@@ -2,7 +2,6 @@ using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using timelapse.infrastructure;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.AspNetCore.Identity.UI.Services;
 using timelapse.api.Areas.Identity.Data;
 using timelapse.Services;
 using Microsoft.OpenApi.Models;
@@ -42,24 +41,30 @@ builder.Host.UseSerilog((ctx, cfg) =>
 });
 
 // Add services to the container.
-builder.Services.AddRazorPages();
 
-builder.Services.AddDefaultIdentity<AppUser>(options =>
+// Identity without its built-in UI - sign-in, password reset and account settings are React
+// pages backed by AuthController and AccountController. (AddDefaultIdentity would bring the
+// stock Razor pages back, including an open Register page; accounts are only created by
+// accepting a team invitation.)
+builder.Services.AddIdentity<AppUser, IdentityRole>(options =>
 {
     options.SignIn.RequireConfirmedAccount = true;
 })
-    .AddRoles<IdentityRole>()
-    .AddEntityFrameworkStores<AppDbContext>();
+    .AddEntityFrameworkStores<AppDbContext>()
+    .AddDefaultTokenProviders();
 
 // SameSite=None (with Secure, since the app already forces HTTPS via UseHttpsRedirection)
 // so the auth cookie still flows to the API from the Vite dev server, which - because it's
 // served over plain http while the API is https - counts as cross-site under browsers'
-// schemeful-same-site rules and wouldn't otherwise receive a Lax/Strict cookie at all. Safe
-// for the existing same-site Razor Pages flows too: None is a strict superset of Lax.
+// schemeful-same-site rules and wouldn't otherwise receive a Lax/Strict cookie at all.
+// Non-API requests that need a sign-in go to the React login page.
 builder.Services.ConfigureApplicationCookie(options =>
 {
     options.Cookie.SameSite = SameSiteMode.None;
     options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    options.LoginPath = "/login";
+    options.AccessDeniedPath = "/dashboard";
+    options.ReturnUrlParameter = "returnUrl";
     // API calls get a plain 401/403 instead of a redirect to the Identity login/access-denied
     // page - the React app's axios interceptor sends the user to its own login on 401.
     options.Events.OnRedirectToLogin = context =>
@@ -124,6 +129,8 @@ builder.Services.AddControllers()
 
 builder.Services.AddDbContext<AppDbContext>();
 builder.Services.AddScoped<timelapse.api.Services.DeviceUpdateService>();
+// FirmwareService caches in memory. (AddRazorPages used to register this as a side effect.)
+builder.Services.AddMemoryCache();
 builder.Services.AddScoped<timelapse.api.Services.FirmwareService>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<timelapse.api.Services.AccessService>();
@@ -149,29 +156,20 @@ var app = builder.Build();
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
 {
-    app.UseExceptionHandler("/Error");
+    // No error page to show any more: API callers get JSON, anything else a bare message.
+    app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        if (context.Request.Path.StartsWithSegments("/api"))
+            await context.Response.WriteAsJsonAsync(new { error = "Something went wrong on the server. Please try again." });
+        else
+            await context.Response.WriteAsync("Something went wrong on the server. Please try again.");
+    }));
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
 
 app.UseHttpsRedirection();
-// AddDefaultIdentity ships built-in versions of these pages, and deleting our scaffolded copies
-// just brings the built-in ones back - including an open, anonymous Register page. Accounts are
-// only created by accepting a team invitation (TeamMembersController), and there are no external
-// login providers, so refuse them outright.
-string[] disabledIdentityPages = {
-    "/Identity/Account/Register",
-    "/Identity/Account/RegisterConfirmation",
-    "/Identity/Account/ExternalLogin",
-    "/Identity/Account/Manage/ExternalLogins",
-};
-app.Use(async (context, next) => {
-    if (disabledIdentityPages.Any(p => context.Request.Path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase))) {
-        context.Response.StatusCode = StatusCodes.Status404NotFound;
-        return;
-    }
-    await next();
-});
 
 app.UseStaticFiles();
 
@@ -195,11 +193,25 @@ app.Use(async (ctx, next) =>
 });
 app.UseAuthorization();
 
-app.MapRazorPages();
-
-// The React app (timelapse.web) is the UI. The only Razor Pages left are the Identity
-// account pages (Areas/Identity) and the error page.
+// The React app (timelapse.web) is the whole UI.
 app.MapGet("/", () => Results.Redirect("/dashboard"));
+
+// The old Identity (Razor) account pages. Links to them are still in people's inboxes and
+// bookmarks, so send them to the React equivalents, keeping the query string - the tokens use
+// the same encoding.
+app.MapGet("/Identity/Account/{*page}", (string? page, HttpRequest request) =>
+{
+    var target = (page ?? "").Split('/')[0].ToLowerInvariant() switch
+    {
+        "forgotpassword" => "/forgot-password",
+        "resetpassword" => "/reset-password",
+        "confirmemail" or "resendemailconfirmation" => "/confirm-email",
+        "confirmemailchange" => "/confirm-email-change",
+        "manage" => "/account",
+        _ => "/login",
+    };
+    return Results.Redirect(target + request.QueryString);
+});
 
 app.MapFallbackToFile("/dashboard", "dist/index.html");
 app.MapFallbackToFile("/dashboard/{*path}", "dist/index.html");
@@ -213,6 +225,11 @@ app.MapFallbackToFile("/image-view/{*path}", "dist/index.html");
 app.MapFallbackToFile("/telemetry/{*path}", "dist/index.html");
 app.MapFallbackToFile("/logs/{*path}", "dist/index.html");
 app.MapFallbackToFile("/login", "dist/index.html");
+app.MapFallbackToFile("/forgot-password", "dist/index.html");
+app.MapFallbackToFile("/reset-password", "dist/index.html");
+app.MapFallbackToFile("/confirm-email", "dist/index.html");
+app.MapFallbackToFile("/confirm-email-change", "dist/index.html");
+app.MapFallbackToFile("/account", "dist/index.html");
 // Public installer helper - copies phone GPS coords for the camera setup-AP page.
 app.MapFallbackToFile("/locate", "dist/index.html");
 app.MapFallbackToFile("/event", "dist/index.html");
@@ -225,7 +242,6 @@ app.UseSwaggerUI();
 app.UseEndpoints(endpoints =>
 {
     endpoints.MapControllers();
-    // endpoints.MapRazorPages();
 });
 
 try

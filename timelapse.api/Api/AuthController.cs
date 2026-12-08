@@ -28,9 +28,7 @@ namespace timelapse.api{
         private SignInManager<AppUser> _signInManager;
         private ILogger _logger;
 
-        // Mirrors Areas/Identity/Pages/Account/Login.cshtml.cs's OnPostAsync, but returns
-        // JSON instead of redirecting a page - same SignInManager, same cookie, so the
-        // session this sets is interchangeable with the classic login page's.
+        // Signs in with the Identity cookie; errors come back as { error }.
         [AllowAnonymous]
         [HttpPost("Login")]
         public async Task<ActionResult<object>> Login([FromBody] LoginRequest request){
@@ -42,7 +40,17 @@ namespace timelapse.api{
             }
 
             if(result.RequiresTwoFactor){
-                return new UnauthorizedObjectResult(new { error = "This account requires two-factor authentication. Please sign in from the classic login page." });
+                // Nobody used two-factor sign-in, and the pages for it went with the Razor UI.
+                return new UnauthorizedObjectResult(new { error = "This account has two-factor sign-in turned on, which is no longer supported. Please ask Venari to turn it off." });
+            }
+
+            // NotAllowed = email not confirmed. SignInManager says so before checking the password,
+            // so check it here - otherwise anyone could find out which addresses have accounts.
+            if(result.IsNotAllowed){
+                var user = await _signInManager.UserManager.FindByEmailAsync(request.Email);
+                if(user != null && await _signInManager.UserManager.CheckPasswordAsync(user, request.Password)){
+                    return new UnauthorizedObjectResult(new { error = "Please confirm your email address before signing in.", needsConfirmation = true });
+                }
             }
 
             if(result.IsLockedOut){
