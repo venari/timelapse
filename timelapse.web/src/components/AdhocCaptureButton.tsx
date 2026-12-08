@@ -39,9 +39,12 @@ export function AdhocCaptureButton({ deviceId, requestedAt, deliveredAt, size, v
       cancel={viewpoint ? () => api.cancelViewpointPhoto(viewpoint.id) : api.cancelAdhocCapture}
       refreshOnDone={REFRESH_ON_DONE}
       pollMs={POLL_MS}
+      // On the site page the request shows on the site itself, so only that is polled - not the
+      // device lists the page also has open (the camera assignment panels).
+      pollKeys={viewpoint ? [['site', viewpoint.siteId]] : undefined}
       // Once the request clears (the photo is uploaded), the image player shows it straight away
       // rather than at its next 30 s refresh.
-      extraRefresh={viewpoint ? [['site', viewpoint.siteId], ['images', 'viewpoint', viewpoint.id]] : [['images', 'device', deviceId]]}
+      extraRefresh={viewpoint ? [['images', 'viewpoint', viewpoint.id]] : [['images', 'device', deviceId]]}
     />
   );
 }

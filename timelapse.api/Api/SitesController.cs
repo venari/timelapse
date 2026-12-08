@@ -332,12 +332,7 @@ namespace timelapse.api{
                 .ToList();
 
             var deviceIds = current.Select(c => c.DeviceId).ToList();
-            var recentCutoff = now.AddDays(-7);
-            var telemetry = _db.Telemetry
-                .Where(t => deviceIds.Contains(t.DeviceId) && t.Timestamp >= recentCutoff)
-                .ToList()
-                .GroupBy(t => t.DeviceId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(t => t.Timestamp).First());
+            var telemetry = LatestTelemetryHelper.ForDevices(_db, deviceIds);
 
             return current.ToDictionary(c => c.ViewpointId, c => {
                 var t = telemetry.GetValueOrDefault(c.DeviceId);

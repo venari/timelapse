@@ -29,35 +29,31 @@ namespace timelapse.api{
         // Retired cameras are left out unless asked for (the Cameras page's "Retired" tab). Still
         // scoped: only cameras the user could open by id anyway.
         [HttpGet]
-        public ActionResult<IEnumerable<object>> GetDevices([FromQuery] bool includeRetired = false){
+        // Async with the request's cancellation token: the dashboard polls this, and a browser that
+        // gives up on a slow call shouldn't leave the query running (and holding a connection).
+        public async Task<ActionResult<IEnumerable<object>>> GetDevices([FromQuery] bool includeRetired = false,
+                CancellationToken cancellationToken = default){
             _logger.LogInformation("Get all devices");
-            var devices = _access.VisibleDevices(_appDbContext.Devices)
+            var devices = await _access.VisibleDevices(_appDbContext.Devices)
                 .Include(d => d.OwnerTeam)
                 .Where(d => includeRetired || !d.Retired)
-                .ToList();
+                .ToListAsync(cancellationToken);
             var deviceIds = devices.Select(d => d.Id).ToList();
             var placements = GetPlacements(deviceIds);
 
-            // Only look at recent telemetry (last 7 days) to avoid loading too much data
-            var recentCutoff = DateTime.UtcNow.AddDays(-7);
-
-            // Get latest telemetry per device (only from last 7 days)
-            var latestTelemetries = _appDbContext.Telemetry
-                .Where(t => deviceIds.Contains(t.DeviceId) && t.Timestamp >= recentCutoff)
-                .ToList()
-                .GroupBy(t => t.DeviceId)
-                .Select(g => g.OrderByDescending(t => t.Timestamp).First())
-                .ToDictionary(t => t.DeviceId);
+            // Latest telemetry per device, from the last 7 days.
+            var latestTelemetries = await LatestTelemetryHelper.ForDevicesAsync(_appDbContext, deviceIds,
+                cancellationToken: cancellationToken);
 
             // Latest image per device, however old (retired cameras' last images matter too). One
             // query per device on the (device_id, timestamp) index - cheap, unlike pulling a week
             // of images and grouping them in memory.
             var latestImages = new Dictionary<int, Image>();
             foreach(var deviceId in deviceIds){
-                var image = _appDbContext.Images
+                var image = await _appDbContext.Images
                     .Where(i => i.DeviceId == deviceId)
                     .OrderByDescending(i => i.Timestamp)
-                    .FirstOrDefault();
+                    .FirstOrDefaultAsync(cancellationToken);
                 if(image != null){
                     latestImages[deviceId] = image;
                 }

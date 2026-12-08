@@ -34,8 +34,12 @@ export interface DeviceRequestButtonProps {
   cancel: (deviceId: number) => Promise<void>;
   // Query-key prefixes (after the device id) to refresh once the request clears.
   refreshOnDone?: string[];
-  // Other queries showing the request (e.g. the site page's ['site', id]) - refreshed with the
-  // device's, and again once the request clears.
+  // The queries that carry requestedAt/deliveredAt, re-checked while the request is outstanding.
+  // Defaults to the device's own and the device list. Keep this to what the page needs: the
+  // device list is the most expensive call in the API, and the site page has two of them open.
+  pollKeys?: QueryKey[];
+  // Other queries to refresh after a request or cancel, and once the request clears (e.g. the
+  // images, to show the new photo) - not on every poll.
   extraRefresh?: QueryKey[];
   // Faster checking while outstanding: before the board has the request, and once it has.
   pollMs?: { waiting: number; delivered: number };
@@ -61,6 +65,7 @@ export function DeviceRequestButton({
   request,
   cancel,
   refreshOnDone = [],
+  pollKeys,
   extraRefresh = [],
   pollMs,
   size = 'sm',
@@ -68,21 +73,26 @@ export function DeviceRequestButton({
   const queryClient = useQueryClient();
   const pending = !!requestedAt;
 
-  // Keys match the pages' own queries: ['device', <route param string>] and ['devices'].
-  const refreshDevice = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['device', String(deviceId)] }),
-      queryClient.invalidateQueries({ queryKey: ['devices'] }),
-      ...extraRefresh.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-    ]);
+  // Default keys match the pages' own queries: ['device', <route param string>] and ['devices'].
+  // cancelRefetch: false - a poll that lands while the last check is still loading waits for it
+  // rather than abandoning it and starting another. (The server can't tell the browser gave up,
+  // so abandoned slow calls piled up there until the database ran out of connections.)
+  const poll = () =>
+    Promise.all(
+      (pollKeys ?? [['device', String(deviceId)], ['devices']]).map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false })
+      )
+    );
+  const refreshAll = () =>
+    Promise.all([poll(), ...extraRefresh.map((queryKey) => queryClient.invalidateQueries({ queryKey }))]);
 
   const requestMutation = useMutation({
     mutationFn: () => request(deviceId),
-    onSuccess: refreshDevice,
+    onSuccess: refreshAll,
   });
   const cancelMutation = useMutation({
     mutationFn: () => cancel(deviceId),
-    onSuccess: refreshDevice,
+    onSuccess: refreshAll,
   });
 
   // Each wait is worked out afresh, so fast checking drops back to normal once a request is old.
@@ -96,14 +106,23 @@ export function DeviceRequestButton({
       const fast = deliveredAt ? fastDelivered : fastWaiting;
       timer = window.setTimeout(
         () => {
-          refreshDevice();
+          // Hidden tabs don't poll (someone with dozens of windows open multiplies the load);
+          // they check once when shown again, below.
+          if (!document.hidden) poll();
           schedule();
         },
         fast && age < FAST_POLL_FOR_MS ? fast : PENDING_POLL_MS
       );
     };
+    const onVisible = () => {
+      if (!document.hidden) poll();
+    };
     schedule();
-    return () => window.clearTimeout(timer);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
     // Restarted when the board picks the request up (deliveredAt), to switch speed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending, deviceId, requestedAt, deliveredAt, fastWaiting, fastDelivered]);
