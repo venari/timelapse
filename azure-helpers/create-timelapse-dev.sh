@@ -183,6 +183,19 @@ dotnet user-secrets --project timelapse.api set "SendgridAPIKey" "$SendgridAPIKe
 dotnet user-secrets --project timelapse.api set "SendgridFromAddress" "$SendgridFromAddress"
 dotnet user-secrets --project timelapse.api set "ThirdParty_ApiKey" "$ThirdParty_ApiKey"
 dotnet user-secrets --project timelapse.api set "LINZApiKey" "$LINZApiKey"
+
+# Grafana Cloud: Loki for API logs, Faro for the React app (see README "Logging to Grafana Cloud").
+# Unset values are skipped rather than blanking an existing setting. The environment label isn't
+# a secret: this app's is set here, local runs get "Local" from appsettings.Development.json.
+if [ -n "$Grafana__Loki__Password" ]; then
+    az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings Grafana__Loki__Password="$Grafana__Loki__Password" --output none
+    dotnet user-secrets --project timelapse.api set "Grafana:Loki:Password" "$Grafana__Loki__Password"
+fi
+if [ -n "$Grafana__Faro__Url" ]; then
+    az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings Grafana__Faro__Url="$Grafana__Faro__Url" --output none
+    dotnet user-secrets --project timelapse.api set "Grafana:Faro:Url" "$Grafana__Faro__Url"
+fi
+az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings Grafana__Environment=Development --output none
 # az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings STORAGE_ACCOUNT_NAME=$STORAGE_ACCOUNT_NAME
 # az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings STORAGE_CONTAINER_NAME=$STORAGE_CONTAINER_NAME
 # az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings STORAGE_KEY1=$STORAGE_KEY1

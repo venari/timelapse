@@ -1,10 +1,11 @@
-import { Suspense } from 'react';
+import { Suspense, useEffect } from 'react';
 import { Link, Outlet } from 'react-router-dom';
 import { PageLoading } from '@/components/PageLoading';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Camera } from 'lucide-react';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
+import { setFaroUser } from '@/lib/faro';
 
 export function Layout() {
   const queryClient = useQueryClient();
@@ -13,8 +14,11 @@ export function Layout() {
     queryFn: api.getCurrentUser,
   });
 
+  useEffect(() => setFaroUser(user?.email), [user?.email]);
+
   const handleLogout = async () => {
     await api.logout();
+    setFaroUser(null);
     queryClient.clear();
     window.location.href = '/login';
   };

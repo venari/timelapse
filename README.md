@@ -391,6 +391,26 @@ Updating database:
 dotnet ef --project timelapse.api database update
 ```
 
+## Logging to Grafana Cloud
+The API logs with Serilog. Logs always go to the console (the Azure log stream). If a Loki token is set, they also go to Grafana Cloud Loki with the labels `app=timelapse-api` and `environment`. Every line carries `UserName`, there is one line per request, and the request's trace id is attached as structured metadata.
+
+The React app uses Grafana Faro. It sends front-end errors, console errors, web vitals, sessions, route changes and API call traces, tagged with the signed-in user. Its trace ids match the API's, so a slow or failing call in Faro can be found in the API's logs.
+
+Both are configured on the API. The React app fetches its settings from `/api/ClientConfig` at start-up, because the committed bundle can't have them built in. Anything left unset is switched off.
+
+| Setting | Azure app setting | What it is |
+|---|---|---|
+| `Grafana:Loki:Password` | `Grafana__Loki__Password` | Grafana Cloud access-policy token with `logs:write`. Keep it in user-secrets or app settings, never in appsettings.json. |
+| `Grafana:Faro:Url` | `Grafana__Faro__Url` | Collector URL from Grafana Cloud > Frontend Observability, for a timelapse app (not the EUDR one). |
+| `Grafana:Environment` | `Grafana__Environment` | The `environment` label for both. Not a secret: `Local` in appsettings.Development.json, `Development` on timelapse-dev (set by azure-helpers/create-timelapse-dev.sh). Defaults to the ASP.NET environment name. |
+| `Grafana:Loki:Uri` / `Login` | | Already in appsettings.json: the same Grafana Cloud stack as EUDR. |
+
+Locally:
+```
+dotnet user-secrets --project timelapse.api set "Grafana:Loki:Password" "glc_..."
+dotnet user-secrets --project timelapse.api set "Grafana:Faro:Url" "https://faro-collector-.../collect/..."
+```
+
 
 # Enable Wake Up and set RTC Time
 

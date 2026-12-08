@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { FaroRoutes } from '@grafana/faro-react';
 import { Layout } from '@/components/Layout';
 import { PageLoading } from '@/components/PageLoading';
 import { Dashboard } from '@/pages/Dashboard';
@@ -37,7 +38,8 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <Router>
-        <Routes>
+        {/* Reports route changes to Faro; renders plain Routes when Faro is off. */}
+        <FaroRoutes routesComponent={Routes}>
           <Route path="/login" element={<Login />} />
           <Route
             path="/invite/:token"
@@ -73,7 +75,7 @@ function App() {
             <Route path="/event/:eventId/edit" element={<EventEdit />} />
             <Route path="/firmware-updates" element={<Firmware />} />
           </Route>
-        </Routes>
+        </FaroRoutes>
       </Router>
     </QueryClientProvider>
   );
