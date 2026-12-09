@@ -176,6 +176,9 @@ az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings STORAGE_CONTAINER_NAME=$STORAGE_CONTAINER_NAME --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings SendgridAPIKey=$SendgridAPIKey --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings SendgridFromAddress=$SendgridFromAddress --output none
+# Email branding (see "Email branding" in the README) - Venari's own dev install.
+az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings \
+    Email__ProductName="Envirocam" Email__CompanyName="Venari Ltd" Email__WebsiteUrl="https://venari.co.nz" --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings LINZApiKey=$LINZApiKey --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings ThirdParty_ApiKey=$ThirdParty_ApiKey --output none
 dotnet user-secrets --project timelapse.api set "STORAGE_CONNECTION_STRING" $STORAGE_CONNECTION_STRING

@@ -9,17 +9,22 @@ public interface IEmailSender
 {
     // Throws if the email couldn't be handed to SendGrid. Callers that can carry on without the
     // email use TrySendEmailAsync instead.
-    Task SendEmailAsync(string toEmail, string subject, string htmlMessage);
+    // textMessage is the plain-text part, for text-only mail clients (and spam filters, which
+    // distrust HTML-only mail). BrandedEmail builds both.
+    Task SendEmailAsync(string toEmail, string subject, string htmlMessage, string? textMessage = null);
 }
 
 public static class EmailSenderExtensions
 {
     // Sends, logging rather than throwing on failure. True if SendGrid accepted the email.
-    public static async Task<bool> TrySendEmailAsync(this IEmailSender sender, ILogger logger, string toEmail, string subject, string htmlMessage)
+    public static Task<bool> TrySendEmailAsync(this IEmailSender sender, ILogger logger, string toEmail, string subject, BrandedEmail email) =>
+        sender.TrySendEmailAsync(logger, toEmail, subject, email.ToHtml(), email.ToText());
+
+    public static async Task<bool> TrySendEmailAsync(this IEmailSender sender, ILogger logger, string toEmail, string subject, string htmlMessage, string? textMessage = null)
     {
         try
         {
-            await sender.SendEmailAsync(toEmail, subject, htmlMessage);
+            await sender.SendEmailAsync(toEmail, subject, htmlMessage, textMessage);
             return true;
         }
         catch (Exception e)
@@ -43,7 +48,7 @@ public class EmailSender : IEmailSender
 
     public AuthMessageSenderOptions Options { get; } //Set with Secret Manager.
 
-    public async Task SendEmailAsync(string toEmail, string subject, string htmlMessage)
+    public async Task SendEmailAsync(string toEmail, string subject, string htmlMessage, string? textMessage = null)
     {
         _logger.LogInformation("Sending email {Subject} to {Email}", subject, toEmail);
         if (string.IsNullOrEmpty(Options.SendGridAPIKey))
@@ -54,21 +59,22 @@ public class EmailSender : IEmailSender
         {
             throw new InvalidOperationException("SendGridFromAddress isn't configured");
         }
-        await Execute(Options.SendGridAPIKey, subject, htmlMessage, toEmail, Options.SendGridFromAddress, Options.SendGridFromName);
+        await Execute(Options.SendGridAPIKey, subject, htmlMessage, textMessage, toEmail, Options.SendGridFromAddress, Options.SendGridFromName ?? BrandedEmail.Product);
     }
 
     // Throws HttpRequestException/TaskCanceledException if SendGrid can't be reached, and
     // InvalidOperationException if it rejects the email.
-    public async Task Execute(string apiKey, string subject, string htmlMessage, string toEmail, string fromEmail, string fromName)
+    public async Task Execute(string apiKey, string subject, string htmlMessage, string? textMessage, string toEmail, string fromEmail, string fromName)
     {
         var client = new SendGridClient(apiKey);
         var msg = new SendGridMessage()
         {
             From = new EmailAddress(fromEmail, fromName),
             Subject = subject,
-            // HTML only - the messages are HTML, and sending the same markup as the plain-text
-            // part showed raw tags in text-only mail clients.
-            HtmlContent = htmlMessage
+            HtmlContent = htmlMessage,
+            // A real text version when there is one (BrandedEmail); never the HTML again, which
+            // showed raw tags in text-only mail clients.
+            PlainTextContent = textMessage
         };
         msg.AddTo(new EmailAddress(toEmail));
 
@@ -80,7 +86,7 @@ public class EmailSender : IEmailSender
         {
             // Throw rather than just log, so callers (invites, password reset) know it didn't go.
             var body = await response.Body.ReadAsStringAsync();
-            throw new InvalidOperationException($"SendGrid rejected the email to {toEmail}: {(int)response.StatusCode} {body}");
+            throw new InvalidOperationException($"SendGrid rejected the email to {toEmail} from {fromEmail}: {(int)response.StatusCode} {body}");
         }
         _logger.LogInformation("Email {Subject} to {Email} queued", subject, toEmail);
     }

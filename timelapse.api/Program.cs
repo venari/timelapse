@@ -137,6 +137,8 @@ builder.Services.AddScoped<timelapse.api.Services.AccessService>();
 
 builder.Services.AddTransient<IEmailSender, EmailSender>();
 builder.Services.Configure<AuthMessageSenderOptions>(builder.Configuration);
+// Email branding (logo, colour, names) - the "Email" section; defaults in EmailBrandOptions.
+BrandedEmail.Brand = builder.Configuration.GetSection("Email").Get<EmailBrandOptions>() ?? new EmailBrandOptions();
 
 // Configure CORS for React front-end
 builder.Services.AddCors(options =>

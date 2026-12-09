@@ -411,6 +411,23 @@ dotnet user-secrets --project timelapse.api set "Grafana:Loki:Password" "glc_...
 dotnet user-secrets --project timelapse.api set "Grafana:Faro:Url" "https://faro-collector-.../collect/..."
 ```
 
+## Email branding
+Every email the API sends (invites, password reset, email confirmation) goes through `BrandedEmail` in `timelapse.api/Services`: a coloured header, a button for the link, and a footer, plus a matching plain-text part. The product name is also used in subjects and wording, and as the sender name unless `SendGridFromName` is set.
+
+The branding comes from the `Email` configuration section. The defaults in `EmailBrandOptions` are neutral placeholders, so each install sets its own in its App Service settings (`Email__ProductName` etc.):
+
+| Setting | Default | timelapse-dev (Venari) | enviroeyes-dev / -prod (Zealandia) | |
+|---|---|---|---|---|
+| `Email:ProductName` | `Timelapse` | `Envirocam` | `EnviroEyes` | Plain name: subjects, wording, sender name. |
+| `Email:Wordmark` | the product name | none | `EnviroEyes™` | The name in the header and footer, e.g. with ™. |
+| `Email:Tagline` | none | `by Venari` | `by Zealandia` | Under the wordmark (not shown with a logo). |
+| `Email:CompanyName` | `Example Ltd` | `Venari Ltd` | `Zealandia Consulting Ltd` | Footer. |
+| `Email:WebsiteUrl` | none | `https://venari.co.nz` | `https://www.zealandia.eco/` | Footer link. |
+| `Email:AccentColour` | `#334155` | default | `#1f5f46` | Header band and button. |
+| `Email:LogoUrl` | none | none | none | Absolute URL of a light logo for the header, shown 36px tall. Without it the name is text. |
+
+`azure-helpers/create-timelapse-dev.sh` and `create-enviroeyes-dev.sh` set these. There's no script for enviroeyes-prod, so set the Zealandia values there by hand.
+
 
 # Enable Wake Up and set RTC Time
 

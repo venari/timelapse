@@ -51,10 +51,11 @@ namespace timelapse.api{
             if(user != null && await _userManager.IsEmailConfirmedAsync(user)){
                 var code = Encode(await _userManager.GeneratePasswordResetTokenAsync(user));
                 var link = Link("/reset-password", ("email", user.Email!), ("code", code));
-                await Send(user.Email!, link, "Reset your EnviroEyes password",
-                    $"<p>Someone (hopefully you) asked to reset the password for your EnviroEyes account.</p>" +
-                    $"<p><a href='{HtmlEncoder.Default.Encode(link)}'>Choose a new password</a></p>" +
-                    $"<p>If you didn't ask for this, you can ignore this email - your password hasn't changed.</p>");
+                await Send(user.Email!, link, $"Reset your {BrandedEmail.Product} password",
+                    new BrandedEmail("Reset your password")
+                        .Paragraph($"Someone (hopefully you) asked to reset the password for your {BrandedEmail.Product} account.")
+                        .Button("Choose a new password", link)
+                        .SmallPrint("If you didn't ask for this, you can ignore this email - your password hasn't changed."));
             }
             return Ok();
         }
@@ -147,9 +148,10 @@ namespace timelapse.api{
             var code = Encode(await _userManager.GenerateChangeEmailTokenAsync(user, newEmail));
             var link = Link("/confirm-email-change", ("userId", user.Id), ("email", newEmail), ("code", code));
             var sent = await Send(newEmail, link, "Confirm your new email address",
-                $"<p>To finish changing your EnviroEyes sign-in to this address, " +
-                $"<a href='{HtmlEncoder.Default.Encode(link)}'>confirm it here</a>.</p>" +
-                $"<p>If you didn't ask for this, you can ignore this email.</p>");
+                new BrandedEmail("Confirm your new email address")
+                    .Paragraph($"To finish changing your {BrandedEmail.Product} sign-in to this address, confirm it below.")
+                    .Button("Confirm this address", link)
+                    .SmallPrint("If you didn't ask for this, you can ignore this email - your sign-in hasn't changed."));
             if(!sent){
                 return StatusCode(StatusCodes.Status502BadGateway,
                     new { error = "We couldn't send the confirmation email. Please try again later." });
@@ -159,23 +161,20 @@ namespace timelapse.api{
 
         // Sends (failures are logged, not thrown). Local dev usually has no SendGrid key, so there
         // the link is logged instead, as with team invites.
-        private async Task<bool> Send(string to, string link, string subject, string html){
-            var sent = await _emailSender.TrySendEmailAsync(_logger, to, subject, html);
+        private async Task<bool> Send(string to, string link, string subject, BrandedEmail email){
+            var sent = await _emailSender.TrySendEmailAsync(_logger, to, subject, email);
             if(!sent && _environment.IsDevelopment()){
                 _logger.LogWarning("DEV ONLY - {Subject} link for {Email}: {Link}", subject, to, link);
             }
             return sent;
         }
 
-        private static string ConfirmEmailBody(string link) =>
-            "Welcome to EnviroEyes™ by Zealandia!<br><br>"
-            + "To activate your account and start exploring EnviroEyes™, please confirm your account by clicking here:<br><br>"
-            + $"<a href='{HtmlEncoder.Default.Encode(link)}'>Confirm My Account</a>.<br><br>"
-            + "Once your account is confirmed, you'll gain access to your organisation's EnviroEyes™ deployments. If you have any questions, our team is here to assist.<br><br>"
-            + "Thank you for joining us in advancing environmental monitoring with EnviroEyes™!<br><br>"
-            + "Best regards,<br>"
-            + "The EnviroEyes™ Team<br>"
-            + "Zealandia Consulting Ltd";
+        private static BrandedEmail ConfirmEmailBody(string link) =>
+            new BrandedEmail($"Welcome to {BrandedEmail.Product}")
+                .Paragraph($"To activate your account and start exploring {BrandedEmail.Product}, please confirm your email address.")
+                .Button("Confirm my account", link)
+                .Paragraph($"Once your account is confirmed, you'll have access to your organisation's {BrandedEmail.Product} deployments. If you have any questions, our team is here to help.")
+                .Paragraph($"Thank you for joining us in advancing environmental monitoring with {BrandedEmail.Product}!");
 
         private string Link(string path, params (string Key, string Value)[] query) =>
             Request.PublicUrl(_configuration, path + "?" + string.Join("&", query.Select(q => $"{q.Key}={Uri.EscapeDataString(q.Value)}")));

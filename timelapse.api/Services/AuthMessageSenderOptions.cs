@@ -4,5 +4,6 @@ public class AuthMessageSenderOptions
 {
     public string? SendGridAPIKey { get; set; }
     public string? SendGridFromAddress { get; set; }
-    public string SendGridFromName { get; set; } = "EnviroEyes";
+    // Defaults to the email brand's product name (Email:ProductName).
+    public string? SendGridFromName { get; set; }
 }

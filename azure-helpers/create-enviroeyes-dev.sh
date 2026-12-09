@@ -153,6 +153,11 @@ az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings STORAGE_CONTAINER_NAME="$STORAGE_CONTAINER_NAME" --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings SendgridAPIKey="$SendgridAPIKey" --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings SendgridFromAddress="$EnviroeyesDev_SendgridFromAddress" --output none
+# Email branding (see "Email branding" in the README) - Zealandia's EnviroEyes. enviroeyes-prod
+# needs the same settings.
+az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings \
+    Email__ProductName="EnviroEyes" Email__Wordmark="EnviroEyes™" Email__Tagline="by Zealandia" Email__CompanyName="Zealandia Consulting Ltd" Email__WebsiteUrl="https://www.zealandia.eco/" \
+    Email__AccentColour="#1f5f46" --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings LINZApiKey="$LINZApiKey" --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings ThirdParty_ApiKey="$ThirdParty_ApiKey" --output none
 dotnet user-secrets --project timelapse.api set "STORAGE_CONNECTION_STRING" $STORAGE_CONNECTION_STRING

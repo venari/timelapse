@@ -189,9 +189,13 @@ namespace timelapse.api{
                 _logger.LogInformation("Team {TeamId}: added existing user {UserId} as {Role} by {By}", id, existing.Id, request.Role, _access.UserId);
 
                 var link = Request.PublicUrl(_configuration, "/dashboard");
-                var sent = await _emailSender.TrySendEmailAsync(_logger, existing.Email!, $"You've been added to {team!.Name} on EnviroEyes",
-                    $"<p>{Enc(inviter)} has added you to <b>{Enc(team.Name)}</b> on EnviroEyes as {Enc(RoleDescription(request.Role))}.</p>" +
-                    $"<p><a href='{Enc(link)}'>Open EnviroEyes</a> and sign in with your existing account to see the team's sites.</p>");
+                var sent = await _emailSender.TrySendEmailAsync(_logger, existing.Email!, $"You've been added to {team!.Name} on {BrandedEmail.Product}",
+                    new BrandedEmail($"You've been added to {team.Name}")
+                        .ParagraphHtml(
+                            $"{Enc(inviter)} has added you to <b>{Enc(team.Name)}</b> on {Enc(BrandedEmail.Product)} as {Enc(RoleDescription(request.Role))}.",
+                            $"{inviter} has added you to {team.Name} on {BrandedEmail.Product} as {RoleDescription(request.Role)}.")
+                        .Paragraph("Sign in with your existing account to see the team's sites.")
+                        .Button($"Open {BrandedEmail.Product}", link));
                 return new { added = true, emailSent = sent };
             }
 
@@ -310,10 +314,14 @@ namespace timelapse.api{
 
         private async Task<bool> SendInvite(TeamInvite invite, Team team, string token, string inviter){
             var link = Request.PublicUrl(_configuration, $"/invite/{token}");
-            var sent = await _emailSender.TrySendEmailAsync(_logger, invite.Email, $"You're invited to {team.Name} on EnviroEyes",
-                $"<p>{Enc(inviter)} has invited you to join <b>{Enc(team.Name)}</b> on EnviroEyes as {Enc(RoleDescription(invite.Role))}.</p>" +
-                $"<p><a href='{Enc(link)}'>Accept the invitation</a> to choose a password and get started.</p>" +
-                $"<p>The link works once and expires on {invite.ExpiresAt:d MMMM yyyy}. If you weren't expecting this, you can ignore it.</p>");
+            var sent = await _emailSender.TrySendEmailAsync(_logger, invite.Email, $"You're invited to {team.Name} on {BrandedEmail.Product}",
+                new BrandedEmail($"You're invited to {team.Name}")
+                    .ParagraphHtml(
+                        $"{Enc(inviter)} has invited you to join <b>{Enc(team.Name)}</b> on {Enc(BrandedEmail.Product)} as {Enc(RoleDescription(invite.Role))}.",
+                        $"{inviter} has invited you to join {team.Name} on {BrandedEmail.Product} as {RoleDescription(invite.Role)}.")
+                    .Paragraph("Accept the invitation to choose a password and get started.")
+                    .Button("Accept the invitation", link)
+                    .SmallPrint($"The link works once and expires on {invite.ExpiresAt:d MMMM yyyy}. If you weren't expecting this, you can ignore it."));
             if(!sent && _environment.IsDevelopment()){
                 // Local dev usually has no SendGrid key - log the link so invites can be tried out.
                 _logger.LogWarning("DEV ONLY - invite link for {Email}: {Link}", invite.Email, link);
