@@ -245,14 +245,19 @@ namespace timelapse.api{
         // (camera was in maintenance) just uses its camera's.
         private void ApplyStartAndEndImages(Event Event){
             if(Event.ViewpointId is int viewpointId){
-                Event.StartImage = _appDbContext.ViewpointImageNear(viewpointId, Event.StartTime, forwards: true);
-                Event.EndImage = _appDbContext.ViewpointImageNear(viewpointId, Event.EndTime, forwards: false);
+                // ViewpointImageNear doesn't track what it returns (it's also the dashboard's fast
+                // path), and EF would insert an untracked image as a new row - so attach the
+                // tracked one, by primary key.
+                Event.StartImage = Tracked(_appDbContext.ViewpointImageNear(viewpointId, Event.StartTime, forwards: true));
+                Event.EndImage = Tracked(_appDbContext.ViewpointImageNear(viewpointId, Event.EndTime, forwards: false));
             } else {
                 var images = _appDbContext.Images.Where(i => i.DeviceId == Event.DeviceId);
                 Event.StartImage = images.OrderBy(i => i.Timestamp).FirstOrDefault(i => i.Timestamp >= Event.StartTime);
                 Event.EndImage = images.OrderByDescending(i => i.Timestamp).FirstOrDefault(i => i.Timestamp <= Event.EndTime);
             }
         }
+
+        private Image? Tracked(Image? image) => image == null ? null : _appDbContext.Images.Find(image.Id);
 
         // For time-windowed queries only (bounded, so the join is cheap). Open-ended "nearest image"
         // searches go through ViewpointImageNear - see the note there.
