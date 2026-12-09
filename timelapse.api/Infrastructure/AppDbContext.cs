@@ -38,6 +38,7 @@ namespace timelapse.infrastructure
 
         public DbSet<Event> Events { get; set; }
         public DbSet<EventType> EventTypes { get; set; }
+        public DbSet<EventSubscription> EventSubscriptions { get; set; }
         public DbSet<RecordedLocation> RecordedLocations { get; set; }
         public DbSet<Firmware> Firmware { get; set; }
 
@@ -138,6 +139,34 @@ namespace timelapse.infrastructure
                 .HasIndex(a => new { a.ViewpointId, a.StartTime });
             // The no-overlap exclusion constraints and EndTime > StartTime check are raw SQL in
             // the AddTeamsAndSites migration - EF can't model them.
+
+            // Event notification subscriptions: gone with the user, team or site.
+            modelBuilder.Entity<EventSubscription>().ToTable("event_subscriptions");
+            modelBuilder.Entity<EventSubscription>()
+                .HasOne<AppUser>().WithMany()
+                .HasForeignKey(s => s.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            modelBuilder.Entity<EventSubscription>()
+                .HasOne(s => s.Team).WithMany()
+                .HasForeignKey(s => s.TeamId)
+                .OnDelete(DeleteBehavior.Cascade);
+            modelBuilder.Entity<EventSubscription>()
+                .HasOne(s => s.Site).WithMany()
+                .HasForeignKey(s => s.SiteId)
+                .OnDelete(DeleteBehavior.Cascade);
+            // One whole-team row per user and team, and one row per user and site. Two filtered
+            // indexes, as a plain unique index treats every null SiteId as different.
+            modelBuilder.Entity<EventSubscription>()
+                .HasIndex(s => new { s.UserId, s.TeamId })
+                .IsUnique()
+                .HasFilter("site_id IS NULL");
+            modelBuilder.Entity<EventSubscription>()
+                .HasIndex(s => new { s.UserId, s.SiteId })
+                .IsUnique()
+                .HasFilter("site_id IS NOT NULL");
+            // Finding who to email for a new event.
+            modelBuilder.Entity<EventSubscription>()
+                .HasIndex(s => s.TeamId);
 
             modelBuilder.Entity<Device>()
                 .HasOne(d => d.OwnerTeam).WithMany(t => t.Devices)

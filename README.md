@@ -424,9 +424,13 @@ The branding comes from the `Email` configuration section. The defaults in `Emai
 | `Email:CompanyName` | `Example Ltd` | `Venari Ltd` | `Zealandia Consulting Ltd` | Footer. |
 | `Email:WebsiteUrl` | none | `https://venari.co.nz` | `https://www.zealandia.eco/` | Footer link. |
 | `Email:AccentColour` | `#334155` | default | `#1f5f46` | Header band and button. |
+| `Email:TimeZone` | `UTC` | `Pacific/Auckland` | `Pacific/Auckland` | IANA time zone for times in emails (event notifications). |
 | `Email:LogoUrl` | none | none | none | Absolute URL of a light logo for the header, shown 36px tall. Without it the name is text. |
 
-`azure-helpers/create-timelapse-dev.sh` and `create-enviroeyes-dev.sh` set these. There's no script for enviroeyes-prod, so set the Zealandia values there by hand.
+`azure-helpers/create-timelapse-dev.sh` and `create-enviroeyes-dev.sh` set these.
+
+### Event notifications
+Users choose on their Account page, per team, whether to be emailed about new events: off, every event in the team, or only events at chosen sites (`event_subscriptions` table). When an event is created, `EventNotificationService` emails current team members who asked (not the person who recorded it), in the background. The email has the event's details, up to three pictures from it (first, middle and last, shrunk to 640px wide with SkiaSharp and embedded in the email, so they show without signing in), a link to the event and a link to the notification settings. The queue is in memory, so an app restart in the seconds after an event is created can lose its emails. There's no script for enviroeyes-prod, so set the Zealandia values there by hand.
 
 
 # Enable Wake Up and set RTC Time

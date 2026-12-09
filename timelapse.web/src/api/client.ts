@@ -1,5 +1,7 @@
 import axios from 'axios';
 import type {
+  EventSubscriptionMode,
+  TeamEventSubscription,
   Device,
   Telemetry,
   Image,
@@ -129,6 +131,16 @@ export const api = {
 
   async changeEmail(email: string): Promise<void> {
     await apiClient.post('/api/Account/ChangeEmail', { email });
+  },
+
+  // Event email notifications - the signed-in user's own, one setting per team.
+  async getEventSubscriptions(): Promise<TeamEventSubscription[]> {
+    const response = await apiClient.get<TeamEventSubscription[]>('/api/Notifications/EventSubscriptions');
+    return response.data;
+  },
+
+  async setEventSubscription(teamId: number, mode: EventSubscriptionMode, siteIds: number[]): Promise<void> {
+    await apiClient.put(`/api/Notifications/EventSubscriptions/${teamId}`, { mode, siteIds });
   },
 
   // Devices

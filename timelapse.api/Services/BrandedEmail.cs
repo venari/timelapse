@@ -24,7 +24,15 @@ public class BrandedEmail
     private readonly string _heading;
     private readonly List<(string Html, string Text, Kind Kind, string? Label)> _blocks = new();
 
-    private enum Kind { Paragraph, Button, SmallPrint }
+    private enum Kind { Paragraph, Button, SmallPrint, Raw }
+
+    private const string Font = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
+    // Width of the content column: the 600px card less its 32px side padding.
+    private const int ContentWidth = 536;
+
+    // Files that go with the email - the pictures added by Images(), referenced from the HTML by
+    // content id (cid:), so they show without the reader signing in to anything.
+    public List<EmailAttachment> Attachments { get; } = new();
 
     public BrandedEmail(string heading) => _heading = heading;
 
@@ -36,6 +44,53 @@ public class BrandedEmail
     public BrandedEmail Button(string label, string url) => Add(Encode(url), $"{label}: {url}", Kind.Button, label);
 
     public BrandedEmail SmallPrint(string text) => Add(Encode(text), text, Kind.SmallPrint);
+
+    public BrandedEmail SmallPrintHtml(string html, string text) => Add(html, text, Kind.SmallPrint);
+
+    // A label/value table, e.g. an event's site, camera and times. Rows with no value are left out.
+    public BrandedEmail Details(IEnumerable<(string Label, string? Value)> rows)
+    {
+        var present = rows.Where(r => !string.IsNullOrWhiteSpace(r.Value)).ToList();
+        if(present.Count == 0){
+            return this;
+        }
+        var html = new StringBuilder("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:0 0 20px 0;border-collapse:collapse;\">");
+        foreach(var (label, value) in present){
+            html.Append("<tr>")
+                .Append($"<td valign=\"top\" style=\"{Font}padding:6px 12px 6px 0;border-bottom:1px solid #eef0ef;font-size:14px;color:#777777;white-space:nowrap;width:1%;\">{Encode(label)}</td>")
+                .Append($"<td valign=\"top\" style=\"{Font}padding:6px 0;border-bottom:1px solid #eef0ef;font-size:14px;line-height:1.5;color:#1a1a1a;\">{Encode(value!)}</td>")
+                .Append("</tr>");
+        }
+        html.Append("</table>");
+        var text = string.Join("\n", present.Select(r => $"{r.Label}: {r.Value}"));
+        return Add(html.ToString(), text, Kind.Raw);
+    }
+
+    // Up to a few pictures side by side, each with a caption, embedded in the email (see
+    // Attachments). Pass small JPEGs - they travel inside the email.
+    public BrandedEmail Images(IEnumerable<EmailImage> images)
+    {
+        var list = images.ToList();
+        if(list.Count == 0){
+            return this;
+        }
+        const int gap = 8;
+        var width = (ContentWidth - gap * (list.Count - 1)) / list.Count;
+        var html = new StringBuilder("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"margin:0 0 20px 0;\"><tr>");
+        for(int i = 0; i < list.Count; i++){
+            var image = list[i];
+            var contentId = $"image{Attachments.Count + 1}";
+            Attachments.Add(new EmailAttachment($"{contentId}.jpg", "image/jpeg", image.Jpeg, contentId));
+            var padding = i < list.Count - 1 ? $"padding-right:{gap}px;" : "";
+            html.Append($"<td valign=\"top\" width=\"{width}\" style=\"{padding}\">")
+                .Append($"<img src=\"cid:{contentId}\" width=\"{width}\" alt=\"{Encode(image.Caption)}\" style=\"display:block;width:100%;max-width:{width}px;height:auto;border:0;border-radius:4px;\">")
+                .Append($"<p style=\"{Font}margin:4px 0 0 0;font-size:12px;line-height:1.4;color:#777777;\">{Encode(image.Caption)}</p>")
+                .Append("</td>");
+        }
+        html.Append("</tr></table>");
+        var text = list.Count == 1 ? "(1 picture in the HTML version of this email)" : $"({list.Count} pictures in the HTML version of this email)";
+        return Add(html.ToString(), text, Kind.Raw);
+    }
 
     private BrandedEmail Add(string html, string text, Kind kind, string? label = null)
     {
@@ -49,7 +104,7 @@ public class BrandedEmail
     {
         var b = Brand;
         var accent = Encode(b.AccentColour);
-        var font = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;";
+        var font = Font;
         var html = new StringBuilder();
         html.Append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
             .Append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
@@ -91,6 +146,9 @@ public class BrandedEmail
                 case Kind.SmallPrint:
                     html.Append($"<p style=\"{font}margin:0 0 12px 0;font-size:13px;line-height:1.5;color:#777777;\">{blockHtml}</p>");
                     break;
+                case Kind.Raw:
+                    html.Append(blockHtml);
+                    break;
             }
         }
         html.Append("</td></tr>");
@@ -125,6 +183,12 @@ public class BrandedEmail
     }
 }
 
+// A picture for BrandedEmail.Images().
+public record EmailImage(byte[] Jpeg, string Caption);
+
+// A file sent with an email. ContentId set = inline, referenced from the HTML as cid:<ContentId>.
+public record EmailAttachment(string FileName, string ContentType, byte[] Content, string? ContentId = null);
+
 // The "Email" configuration section. The defaults are deliberately neutral placeholders: each
 // install sets its own branding in its App Service settings (Email__ProductName etc. - see the
 // azure-helpers create scripts and the README).
@@ -145,4 +209,7 @@ public class EmailBrandOptions
     public string? LogoUrl { get; set; }
     // Footer link; none if empty.
     public string? WebsiteUrl { get; set; }
+    // IANA time zone for times shown in emails (e.g. an event's start), e.g. "Pacific/Auckland".
+    public string TimeZone { get; set; } = "UTC";
+
 }

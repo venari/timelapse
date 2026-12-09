@@ -419,3 +419,15 @@ export interface UpdateEventRequest {
   description: string;
   eventTypeIds: number[];
 }
+
+// Event email notifications for one of the user's teams (see EventSubscription in timelapse.core).
+// None: off. All: every event in the team. Sites: only events at siteIds.
+export type EventSubscriptionMode = 'None' | 'All' | 'Sites';
+
+export interface TeamEventSubscription {
+  teamId: number;
+  teamName: string;
+  mode: EventSubscriptionMode;
+  siteIds: number[];
+  sites: { id: number; name: string; archived: boolean }[];
+}

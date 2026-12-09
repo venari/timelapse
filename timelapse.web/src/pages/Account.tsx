@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { EventNotificationsCard } from '@/components/EventNotificationsCard';
 
 // The signed-in user's settings: who they are, their teams, password and sign-in email.
 export function Account() {
@@ -38,6 +39,7 @@ export function Account() {
         )}
       </Card>
 
+      <EventNotificationsCard />
       <ChangePasswordCard />
       <ChangeEmailCard currentEmail={user?.email ?? ''} />
     </div>

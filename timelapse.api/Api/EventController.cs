@@ -14,7 +14,10 @@ namespace timelapse.api{
     [Authorize]
     public class EventController : ControllerBase{
 
-        public EventController(AppDbContext appDbContext, ILogger<EventController> logger, AccessService access){
+        public EventController(AppDbContext appDbContext, ILogger<EventController> logger, AccessService access,
+                EventNotificationQueue notifications, IConfiguration configuration){
+            _notifications = notifications;
+            _configuration = configuration;
             _appDbContext = appDbContext;
             _logger = logger;
             _access = access;
@@ -23,6 +26,8 @@ namespace timelapse.api{
         private AppDbContext _appDbContext;
         private ILogger _logger;
         private AccessService _access;
+        private readonly EventNotificationQueue _notifications;
+        private readonly IConfiguration _configuration;
 
         // Events the user can see (see AccessService.VisibleEvents), optionally just one site's
         // or one viewpoint's.
@@ -162,6 +167,11 @@ namespace timelapse.api{
 
             _appDbContext.Events.Add(newEvent);
             await _appDbContext.SaveChangesAsync();
+
+            // Email anyone subscribed to the team's or site's events - in the background.
+            _logger.LogInformation("Event {EventId} created on device {DeviceId}, viewpoint {ViewpointId}; queueing notifications",
+                newEvent.Id, newEvent.DeviceId, newEvent.ViewpointId);
+            _notifications.Enqueue(new EventNotificationRequest(newEvent.Id, Request.PublicUrl(_configuration, "")));
 
             return GetEvent(newEvent.Id);
         }

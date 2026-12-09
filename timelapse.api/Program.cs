@@ -49,6 +49,9 @@ builder.Host.UseSerilog((ctx, cfg) =>
 builder.Services.AddIdentity<AppUser, IdentityRole>(options =>
 {
     options.SignIn.RequireConfirmedAccount = true;
+    // The database's Identity key columns are varchar(128) - what AddDefaultIdentity set. Keep it
+    // so the model matches (without it, migrations try to widen them to text).
+    options.Stores.MaxLengthForKeys = 128;
 })
     .AddEntityFrameworkStores<AppDbContext>()
     .AddDefaultTokenProviders();
@@ -134,6 +137,10 @@ builder.Services.AddMemoryCache();
 builder.Services.AddScoped<timelapse.api.Services.FirmwareService>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<timelapse.api.Services.AccessService>();
+// Emails to event subscribers, sent in the background after an event is created.
+builder.Services.AddSingleton<timelapse.api.Services.EventNotificationQueue>();
+builder.Services.AddScoped<timelapse.api.Services.EventNotificationService>();
+builder.Services.AddHostedService<timelapse.api.Services.EventNotificationWorker>();
 
 builder.Services.AddTransient<IEmailSender, EmailSender>();
 builder.Services.Configure<AuthMessageSenderOptions>(builder.Configuration);

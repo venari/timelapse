@@ -734,6 +734,54 @@ namespace timelapse.api.Migrations
                     b.ToTable("event_comment", (string)null);
                 });
 
+            modelBuilder.Entity("timelapse.core.models.EventSubscription", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int?>("SiteId")
+                        .HasColumnType("integer")
+                        .HasColumnName("site_id");
+
+                    b.Property<int>("TeamId")
+                        .HasColumnType("integer")
+                        .HasColumnName("team_id");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_event_subscriptions");
+
+                    b.HasIndex("SiteId")
+                        .HasDatabaseName("ix_event_subscriptions_site_id");
+
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_event_subscriptions_team_id");
+
+                    b.HasIndex("UserId", "SiteId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_event_subscriptions_user_id_site_id")
+                        .HasFilter("site_id IS NOT NULL");
+
+                    b.HasIndex("UserId", "TeamId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_event_subscriptions_user_id_team_id")
+                        .HasFilter("site_id IS NULL");
+
+                    b.ToTable("event_subscriptions", (string)null);
+                });
+
             modelBuilder.Entity("timelapse.core.models.EventType", b =>
                 {
                     b.Property<int>("Id")
@@ -1414,6 +1462,33 @@ namespace timelapse.api.Migrations
                         .HasConstraintName("fk_event_comment_event_event_id");
 
                     b.Navigation("Event");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.EventSubscription", b =>
+                {
+                    b.HasOne("timelapse.core.models.Site", "Site")
+                        .WithMany()
+                        .HasForeignKey("SiteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .HasConstraintName("fk_event_subscriptions_sites_site_id");
+
+                    b.HasOne("timelapse.core.models.Team", "Team")
+                        .WithMany()
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_event_subscriptions_teams_team_id");
+
+                    b.HasOne("timelapse.api.Areas.Identity.Data.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_event_subscriptions_asp_net_users_user_id");
+
+                    b.Navigation("Site");
+
+                    b.Navigation("Team");
                 });
 
             modelBuilder.Entity("timelapse.core.models.Image", b =>
