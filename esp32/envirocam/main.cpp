@@ -297,6 +297,13 @@ extern "C" bool verifyRollbackLater()
 #define BATTERY_LOW_INTERVAL_25_S    (15 * 60)    // 15 minutes
 #define BATTERY_LOW_INTERVAL_15_S    (60 * 60)    // 1 hour
 
+// Gentler floors for configCheckIntervalS - see applyLowBatteryConfigCheckFloor(). A config
+// check is one small GET, so it keeps its configured cadence until 25%, and is only stretched
+// modestly below that, so config changes (support mode off, longer interval) still reach a
+// flagging unit reasonably quickly. No 50% tier on purpose.
+#define BATTERY_LOW_CONFIG_CHECK_25_S  (5 * 60)    // 5 minutes
+#define BATTERY_LOW_CONFIG_CHECK_15_S  (15 * 60)   // 15 minutes
+
 #define DEFAULT_API_URL              "https://timelapse-dev.azurewebsites.net/api/"
 #define DEFAULT_HFLIP                false
 #define DEFAULT_VFLIP                false
@@ -1062,6 +1069,23 @@ uint32_t applyLowBatteryIntervalFloor(uint32_t intervalS, uint8_t batteryPercent
     }
     if (batteryPercent < BATTERY_LOW_PERCENT_15) {
         floorS = BATTERY_LOW_INTERVAL_15_S;
+    }
+    return intervalS > floorS ? intervalS : floorS;
+}
+
+// Same idea as applyLowBatteryIntervalFloor(), but for configCheckIntervalS, with the gentler
+// BATTERY_LOW_CONFIG_CHECK_* tiers: unchanged at 25% and above. 0 (off) stays 0.
+uint32_t applyLowBatteryConfigCheckFloor(uint32_t intervalS, uint8_t batteryPercent)
+{
+    if (intervalS == 0) {
+        return 0;
+    }
+    uint32_t floorS = 0;
+    if (batteryPercent < BATTERY_LOW_PERCENT_25) {
+        floorS = BATTERY_LOW_CONFIG_CHECK_25_S;
+    }
+    if (batteryPercent < BATTERY_LOW_PERCENT_15) {
+        floorS = BATTERY_LOW_CONFIG_CHECK_15_S;
     }
     return intervalS > floorS ? intervalS : floorS;
 }
@@ -3579,14 +3603,20 @@ uint32_t computeSleepSeconds(const DeviceConfig &config)
     // below the photo interval gives sync-only wakes in between (see captureDueNow()) - and cut
     // short to land on the next capture's due time, so photos stay on their own interval rather
     // than whenever a sync wake happens to fall. An autoSyncPeriodS of 0 is ignored.
+    //
+    // configCheckIntervalS is floored separately, with its own gentler tiers (see
+    // applyLowBatteryConfigCheckFloor()), so config checks keep coming at low battery even
+    // while captures/syncs are stretched out.
+    uint8_t batteryPercent = get_battery_percent(get_battery_voltage());
     uint32_t wakeIntervalS = config.cameraIntervalS;
     if (config.autoSyncPeriodS > 0 && config.autoSyncPeriodS < wakeIntervalS) {
         wakeIntervalS = config.autoSyncPeriodS;
     }
-    if (config.configCheckIntervalS > 0 && config.configCheckIntervalS < wakeIntervalS) {
-        wakeIntervalS = config.configCheckIntervalS;   // see DeviceConfig::configCheckIntervalS
+    uint32_t intervalS = applyLowBatteryIntervalFloor(wakeIntervalS, batteryPercent);
+    uint32_t configCheckS = applyLowBatteryConfigCheckFloor(config.configCheckIntervalS, batteryPercent);
+    if (configCheckS > 0 && configCheckS < intervalS) {
+        intervalS = configCheckS;   // see DeviceConfig::configCheckIntervalS
     }
-    uint32_t intervalS = applyLowBatteryIntervalFloor(wakeIntervalS, get_battery_percent(get_battery_voltage()));
     uint32_t untilCaptureS = secondsUntilNextCapture();
     if (untilCaptureS < intervalS) {
         intervalS = untilCaptureS > 0 ? untilCaptureS : 1;
@@ -5359,10 +5389,12 @@ void setupCameraNightExposure(sensor_t *s)
 // that's fine to run only once, since deep sleep resets the chip back through setup() on every
 // real wake anyway. Support mode changes that: it keeps the chip running instead of sleeping, so
 // loop() calls this again itself, repeatedly, to keep imagery/telemetry flowing meanwhile.
-// True when configCheckIntervalS is on and that long has passed since config last arrived.
+// True when configCheckIntervalS (floored at low battery - see applyLowBatteryConfigCheckFloor())
+// is on and that long has passed since config last arrived.
 bool configCheckDue(time_t now)
 {
-    uint32_t intervalS = deviceConfig.configCheckIntervalS;
+    uint32_t intervalS = applyLowBatteryConfigCheckFloor(deviceConfig.configCheckIntervalS,
+                                                         get_battery_percent(get_battery_voltage()));
     if (intervalS == 0) {
         return false;
     }
