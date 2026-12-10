@@ -5213,6 +5213,52 @@ void recordCaptureSlot()
     lastCaptureSlotUtc = now;
 }
 
+#define JPEG_SD_WRITE_ATTEMPTS 3
+
+// Writes a captured JPEG to SD and checks it all got there. The write's return value used to be
+// ignored, so a short write still logged "JPG was written successfully" and the truncated file was
+// uploaded as is. esp32 3 uploaded at least five cut-off images 2026-12-09/10, e.g. 667278 bytes
+// captured -> 393216 on the card, always a 4 KB multiple (a write that stopped partway). Cause
+// not known yet; the "Short JPEG write" lines this logs should help.
+// Checks the count write() reports, then reopens the file and checks its size on the card (a
+// failure while flushing at close() is otherwise invisible). On a short file: deletes it and tries
+// again, up to JPEG_SD_WRITE_ATTEMPTS times. Returns false, with no file left behind, if every
+// attempt failed. (Success is kept in plain variables, never by testing a File after close() -
+// see the File::close()/operator bool() note in the coredump upload code.)
+bool writeJpegToSd(const String &filename, const uint8_t *buf, size_t len)
+{
+    for (int attempt = 1; attempt <= JPEG_SD_WRITE_ATTEMPTS; attempt++) {
+        uint32_t startTime = millis();
+        File jpg = SD.open(filename, "w");
+        if (!jpg) {
+            logf("JPEG file create failed (attempt %d of %d): %s", attempt, JPEG_SD_WRITE_ATTEMPTS, filename.c_str());
+            delay(100);
+            continue;
+        }
+        size_t written = jpg.write(buf, len);
+        jpg.close();
+        size_t onCard = 0;
+        File check = SD.open(filename, "r");
+        if (check) {
+            onCard = check.size();
+            check.close();
+        }
+        if (written == len && onCard == len) {
+            logf("JPG written: %s, %u bytes in %lu ms%s", filename.c_str(), (unsigned)len, millis() - startTime,
+                 attempt > 1 ? (" (attempt " + String(attempt) + ")").c_str() : "");
+            return true;
+        }
+        logf("Short JPEG write (attempt %d of %d): write() reported %u of %u bytes, %u on the card, after %lu ms - "
+             "free PSRAM %u, free heap %u, voltage %u mV",
+             attempt, JPEG_SD_WRITE_ATTEMPTS, (unsigned)written, (unsigned)len, (unsigned)onCard,
+             millis() - startTime, (unsigned)ESP.getFreePsram(), (unsigned)ESP.getFreeHeap(), (unsigned)get_battery_voltage());
+        SD.remove(filename);
+        delay(100);
+    }
+    logf("JPEG not saved - every write attempt came up short: %s", filename.c_str());
+    return false;
+}
+
 // scheduled: false for an ad-hoc capture (see adhocRequestPending) - it leaves the capture
 // schedule (lastCaptureSlotUtc / nextCaptureDueMs) alone. saved: set to whether the JPEG made it
 // onto the SD card.
@@ -5298,20 +5344,12 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
 
         String filename = dirPath + "/" + datedPath.leafName + ".jpeg";
 
-        uint32_t startTime = millis();
-        File jpg = SD.open(filename, "w");
-        if (jpg) {
-            logf("JPG created successfully,filename:%s write image data,framesize:%u * %u", filename.c_str(), frame->width, frame->height);
-            jpg.write(frame->buf, frame->len);
-            logf("JPG was written successfully, taking %lu ms", millis() - startTime);
+        if (writeJpegToSd(filename, frame->buf, frame->len)) {
             counts.pendingImages++;
             if (saved) {
                 *saved = true;
             }
-        } else {
-            logLine("JPG created failed!");
         }
-        jpg.close();
 
         esp_camera_fb_return(frame);
     } else {
