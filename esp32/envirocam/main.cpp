@@ -5779,12 +5779,17 @@ void submitPendingClaim(const String &deviceId, DeviceConfig &config)
         return;
     }
 
-    // A definite no - the same code will never work, so stop sending it. Anything else
-    // (no connection, 429 too many tries, a server error) keeps it for the next connected wake.
-    bool definite = status == 400 || status == 401 || status == 403 || status == 404 || status == 409 || status == 410;
+    // A definite no - the same code will never work, so stop sending it. Only when the reply
+    // is the claim endpoint's own refusal, which always carries {"error": "..."}: a bare 404 is
+    // just as likely a server without the endpoint yet (first field test, 2026-12-10, before the
+    // API was deployed - the code was dropped and had to be typed in again), a proxy error page,
+    // or an app mid-deploy. Anything else (no connection, 429 too many tries, a server error)
+    // keeps it for the next connected wake.
     String error = parsed ? String(doc["error"] | "") : "";
+    bool refusal = status == 400 || status == 401 || status == 403 || status == 404 || status == 409 || status == 410;
+    bool definite = refusal && error.length() > 0;
     if (error.length() == 0) {
-        error = "status " + String(status);
+        error = "status " + String(status) + (refusal ? ", no reason given - server may not have the claim endpoint yet" : "");
     }
     if (definite) {
         logf("Claim code %s not accepted: %s", maskClaimCode(code).c_str(), error.c_str());
