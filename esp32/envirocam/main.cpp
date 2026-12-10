@@ -160,6 +160,8 @@ extern "C" bool verifyRollbackLater()
                                                  // instead of scanning directories (which gets slow with thousands of files)
 
 #define NETWORK_CONFIG_STATE_FILE "/netcfg.json"  // {"revision","dirty"} - two-way WiFi/uplink sync with the API, see syncNetworkConfig()
+#define CLAIM_CODE_FILE          "/claim_code.txt"    // Claim code typed on the setup page, waiting to be sent - see submitPendingClaim()
+#define CLAIM_RESULT_FILE        "/claim_result.txt"  // What happened to the last one, for the setup page
 #define WIFI_CREDENTIALS_FILE    "/wifi.json"   // {"ssid","password"} set from the setup AP page - overrides secrets.cpp's WIFI_SSID/WIFI_PASSWORD when present, see readWifiCredentials()
 #define CONFIG_FILE              "/config.json" // Local cache of the device config the API hands back on every upload
 
@@ -5661,6 +5663,138 @@ void syncNetworkConfig(const String &deviceId, const DeviceConfig &config)
     }
 }
 
+// ---- Claim code: adding the camera to a team/site on EnviroEyes ----
+// A team admin gets a one-time code on the website (DeviceClaimsController in timelapse.api), the
+// installer types it into the setup page (the "/claim" handler), and the next connected wake
+// sends it with the device secret - see submitPendingClaim(). The server then makes this camera
+// the team's (creating it if this serial number is new) and puts it on the code's viewpoint, if
+// it has one. The code is kept on SD until the server gives a definite answer, so a wake with no
+// signal just tries again next time.
+//
+// The code is a one-time credential for the team, so it's never written to the log in full
+// (the log is uploaded) - see maskClaimCode().
+
+// Same rules as the server's DeviceClaimCode.Normalise(): 8 characters of Crockford base32,
+// case, spaces and dashes ignored, I/L read as 1 and O as 0. Empty if it isn't a valid code.
+String normaliseClaimCode(const String &input)
+{
+    static const char *alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    String code;
+    for (size_t i = 0; i < input.length(); i++) {
+        char c = toupper((unsigned char)input[i]);
+        if (c == '-' || c == ' ' || c == '_') {
+            continue;
+        }
+        if (c == 'I' || c == 'L') {
+            c = '1';
+        } else if (c == 'O') {
+            c = '0';
+        }
+        if (c == 0 || !strchr(alphabet, c)) {
+            return "";
+        }
+        code += c;
+    }
+    return code.length() == 8 ? code : "";
+}
+
+String displayClaimCode(const String &code)
+{
+    return code.length() == 8 ? code.substring(0, 4) + "-" + code.substring(4) : code;
+}
+
+String maskClaimCode(const String &code)
+{
+    return code.length() == 8 ? code.substring(0, 4) + "-****" : "****";
+}
+
+String readSmallSdFile(const char *path)
+{
+    File file = SD.open(path, "r");
+    if (!file) {
+        return "";
+    }
+    String text = file.readString();
+    file.close();
+    text.trim();
+    return text;
+}
+
+bool writeSmallSdFile(const char *path, const String &text)
+{
+    File file = SD.open(path, "w");
+    if (!file) {
+        return false;
+    }
+    size_t written = file.print(text);
+    file.close();
+    return written == text.length();
+}
+
+String readPendingClaimCode()
+{
+    return normaliseClaimCode(readSmallSdFile(CLAIM_CODE_FILE));
+}
+
+// POST api/DeviceClaims/Redeem with the pending code, if there is one. Run once the uplink is up,
+// before the config check (which closes the connection). On success the response carries the
+// device's config like a config check does, so it's applied straight away.
+void submitPendingClaim(const String &deviceId, DeviceConfig &config)
+{
+    String code = readPendingClaimCode();
+    if (code.length() == 0) {
+        if (SD.exists(CLAIM_CODE_FILE)) {
+            SD.remove(CLAIM_CODE_FILE);   // unreadable/garbled - nothing to send
+        }
+        return;
+    }
+    if (!uplinkConnected()) {
+        logf("Claim code %s waiting - no uplink this wake", maskClaimCode(code).c_str());
+        return;
+    }
+
+    std::vector<HttpFormField> fields = {
+        {"SerialNumber", deviceId},
+        {"Code", code},
+    };
+    logf("Sending claim code %s", maskClaimCode(code).c_str());
+    String body;
+    int status = postMultipartForm(g_apiConn, config.apiUrl, "DeviceClaims/Redeem", fields, "", "", nullptr, body,
+                                   0, "image/jpeg", deviceSecretHeader());
+
+    DynamicJsonDocument doc(4096);
+    bool parsed = !deserializeJson(doc, body);
+
+    if (status == 200) {
+        String team = parsed ? String(doc["claim"]["teamName"] | "") : "";
+        String site = parsed ? String(doc["claim"]["siteName"] | "") : "";
+        String result = "Added to " + (team.length() ? team : String("EnviroEyes"));
+        if (site.length()) {
+            result += ", on " + site;
+        }
+        logf("Claim code %s accepted: %s", maskClaimCode(code).c_str(), result.c_str());
+        writeSmallSdFile(CLAIM_RESULT_FILE, result + " (code " + maskClaimCode(code) + ")");
+        SD.remove(CLAIM_CODE_FILE);
+        applyDeviceConfigFromApiResponse(body, config);
+        return;
+    }
+
+    // A definite no - the same code will never work, so stop sending it. Anything else
+    // (no connection, 429 too many tries, a server error) keeps it for the next connected wake.
+    bool definite = status == 400 || status == 401 || status == 403 || status == 404 || status == 409 || status == 410;
+    String error = parsed ? String(doc["error"] | "") : "";
+    if (error.length() == 0) {
+        error = "status " + String(status);
+    }
+    if (definite) {
+        logf("Claim code %s not accepted: %s", maskClaimCode(code).c_str(), error.c_str());
+        writeSmallSdFile(CLAIM_RESULT_FILE, "Code " + maskClaimCode(code) + " not accepted: " + error);
+        SD.remove(CLAIM_CODE_FILE);
+    } else {
+        logf("Claim code %s not sent (%s) - will retry next connected wake", maskClaimCode(code).c_str(), error.c_str());
+    }
+}
+
 // ---- Over-the-air firmware update ----
 // The API offers one image per device (Device.TargetFirmware* - picked on the website's device
 // edit page, uploaded on its Firmware page). On a full sync, if that version differs from
@@ -6123,7 +6257,10 @@ void runWakeCycle()
     // uploads, which are most of a sync's airtime. Not at night: the hourly check-in is already
     // a full sync.
     // A remote setup-AP window that has run still needs acknowledging - see setupApAckPending.
-    bool needsConfigCheck = !needsSync && !nightCheckin && (configCheckDue(now) || setupApAckPending != 0);
+    // So does a claim code typed on the setup page (see submitPendingClaim()) - an unclaimed camera
+    // may have config checks off.
+    bool claimPending = SD.exists(CLAIM_CODE_FILE);
+    bool needsConfigCheck = !needsSync && !nightCheckin && (configCheckDue(now) || setupApAckPending != 0 || claimPending);
 
     // didConnectWiFi is really "reached the internet AND got synced time this cycle" - it gates
     // writeLastSyncTime()/the force-sync flag further down. WiFi is tried first; only if it can't associate do we spin up the modem's LTE
@@ -6179,6 +6316,10 @@ void runWakeCycle()
     // On a full sync too when there's a setup-AP window to acknowledge (see setupApAckPending) -
     // the sync's own uploads have no way to carry it.
     bool setupApAckThisWake = setupApAckPending != 0;   // for the log upload below
+    // Before the config check, which closes the connection when it's done.
+    if (claimPending) {
+        submitPendingClaim(getDeviceId(), deviceConfig);
+    }
     if (needsConfigCheck || setupApAckThisWake) {
         checkConfigOnly(getDeviceId(), deviceConfig);
     }
@@ -6595,6 +6736,30 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "if(!confirm('Forget the WiFi network set on this device and go back to the built-in one?'))return;"
             "var b=new URLSearchParams();b.append('reset','1');post('/wifi',b,'wifiResult');};}</script>";
 
+    // Claim code - see submitPendingClaim(). The page shows the waiting code in full (whoever is
+    // on this page typed it); only the uploaded log masks it.
+    String pendingClaim = readPendingClaimCode();
+    String lastClaimResult = readSmallSdFile(CLAIM_RESULT_FILE);
+    html += "<h2>Add to EnviroEyes</h2><p>";
+    if (pendingClaim.length()) {
+        html += "Code " + displayClaimCode(pendingClaim) + " is saved - the camera sends it on its next connection "
+                "(straight after this window if WiFi or cellular works here).<br>";
+    } else if (lastClaimResult.length()) {
+        html += htmlEscape(lastClaimResult) + "<br>";
+    }
+    html += "Get a code from the team or site page on the EnviroEyes website, then enter it here.<br>"
+            "<input id=\"claimCode\" placeholder=\"XXXX-XXXX\" maxlength=\"12\" autocapitalize=\"characters\" "
+            "autocomplete=\"off\" autocorrect=\"off\" spellcheck=\"false\" style=\"font-size:1em;font-family:monospace;letter-spacing:0.1em\"> "
+            "<button id=\"claimSave\" style=\"font-size:1em\">Save code</button>";
+    if (pendingClaim.length()) {
+        html += " <button id=\"claimClear\" style=\"font-size:1em\">Remove code</button>";
+    }
+    html += " <span id=\"claimResult\"></span></p>";
+    html += "<script>document.getElementById('claimSave').onclick=function(){"
+            "var b=new URLSearchParams();b.append('code',document.getElementById('claimCode').value);post('/claim',b,'claimResult');};"
+            "var cc=document.getElementById('claimClear');if(cc){cc.onclick=function(){"
+            "var b=new URLSearchParams();b.append('clear','1');post('/claim',b,'claimResult');};}</script>";
+
     html += "<ul>";
     html += "<li>Boot number: " + String(bootCount) + "</li>";
     html += "<li>Uptime: " + String(millis() / 1000) + "s</li>";
@@ -6873,6 +7038,28 @@ void runSetupApWindow()
         String body;
         serializeJson(doc, body);
         server.send(200, "application/json", body);
+    });
+    // See buildStatusHtml()'s "Add to EnviroEyes" section and submitPendingClaim().
+    server.on("/claim", HTTP_POST, [&server]() {
+        if (server.hasArg("clear")) {
+            SD.remove(CLAIM_CODE_FILE);
+            logLine("Claim code removed from setup AP");
+            server.send(200, "text/plain", "Removed");
+            return;
+        }
+        String code = normaliseClaimCode(server.arg("code"));
+        if (code.length() == 0) {
+            server.send(400, "text/plain", "That isn't a valid code - it's 8 letters and numbers, like K7QM-4XRB");
+            return;
+        }
+        if (!writeSmallSdFile(CLAIM_CODE_FILE, code)) {
+            logLine("Failed to write " CLAIM_CODE_FILE "!");
+            server.send(500, "text/plain", "Failed to save to SD card");
+            return;
+        }
+        SD.remove(CLAIM_RESULT_FILE);
+        logf("Claim code %s saved from setup AP", maskClaimCode(code).c_str());
+        server.send(200, "text/plain", "Saved - " + displayClaimCode(code) + " is sent on the next connection");
     });
     server.on("/wifi", HTTP_POST, [&server]() {
         if (server.hasArg("reset")) {
