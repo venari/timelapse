@@ -133,6 +133,7 @@ export interface TeamDetail {
   myRole: TeamRole | null;
   canRename: boolean;
   canManageMembers: boolean;
+  canAddCameras: boolean;
   assignableRoles: TeamRole[];
   members: TeamMemberRow[];
   invites: TeamInviteRow[];
@@ -430,4 +431,29 @@ export interface TeamEventSubscription {
   mode: EventSubscriptionMode;
   siteIds: number[];
   sites: { id: number; name: string; archived: boolean }[];
+}
+
+// A camera claim code (GET/POST /api/DeviceClaims) - typed into a camera's setup page to add it to
+// a team, and optionally straight onto a viewpoint.
+export type DeviceClaimStatus = 'Waiting' | 'Used' | 'Expired' | 'Cancelled';
+
+export interface DeviceClaim {
+  id: number;
+  code: string; // XXXX-XXXX
+  status: DeviceClaimStatus;
+  teamId: number;
+  teamName: string;
+  viewpointId: number | null;
+  viewpointName: string | null;
+  siteId: number | null;
+  siteName: string | null;
+  createdAt: string;
+  expiresAt: string;
+  cancelledAt: string | null;
+  usedAt: string | null;
+  deviceId: number | null;
+  deviceName: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  lastErrorSerialNumber: string | null;
 }

@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Loader2, Mail, Pencil, RefreshCw, UserMinus, X } from 'lucide-react';
 import { selectClass } from '@/lib/siteUi';
+import { DeviceClaimCard } from '@/components/DeviceClaimCard';
 import { ROLE_DESCRIPTIONS, ROLES_LOW_TO_HIGH } from '@/lib/teamRoles';
 import type { TeamDetail, TeamRole } from '@/types';
 
@@ -45,6 +46,12 @@ export function TeamView() {
   return (
     <div className="container mx-auto py-8 px-4 max-w-4xl space-y-6">
       <TeamHeader team={team} />
+      {team.canAddCameras && (
+        <DeviceClaimCard
+          teamId={team.id}
+          description="A new camera, or one this team already owns, joins the team in maintenance. To put it straight onto a site, get the code from that site's page instead."
+        />
+      )}
       {team.canManageMembers && <InviteForm team={team} />}
       <Members team={team} />
       {team.canManageMembers && team.invites.length > 0 && <Invites team={team} />}

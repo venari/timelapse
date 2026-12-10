@@ -39,6 +39,7 @@ namespace timelapse.infrastructure
         public DbSet<Event> Events { get; set; }
         public DbSet<EventType> EventTypes { get; set; }
         public DbSet<EventSubscription> EventSubscriptions { get; set; }
+        public DbSet<DeviceClaim> DeviceClaims { get; set; }
         public DbSet<RecordedLocation> RecordedLocations { get; set; }
         public DbSet<Firmware> Firmware { get; set; }
 
@@ -167,6 +168,31 @@ namespace timelapse.infrastructure
             // Finding who to email for a new event.
             modelBuilder.Entity<EventSubscription>()
                 .HasIndex(s => s.TeamId);
+
+            // Camera claim codes (see DeviceClaim): gone with the team; a deleted viewpoint or
+            // device just leaves the code's history without it.
+            modelBuilder.Entity<DeviceClaim>().ToTable("device_claims");
+            modelBuilder.Entity<DeviceClaim>()
+                .HasIndex(c => c.Code)
+                .IsUnique();
+            modelBuilder.Entity<DeviceClaim>()
+                .HasIndex(c => new { c.TeamId, c.CreatedAt });
+            modelBuilder.Entity<DeviceClaim>()
+                .HasOne(c => c.Team).WithMany()
+                .HasForeignKey(c => c.TeamId)
+                .OnDelete(DeleteBehavior.Cascade);
+            modelBuilder.Entity<DeviceClaim>()
+                .HasOne(c => c.Viewpoint).WithMany()
+                .HasForeignKey(c => c.ViewpointId)
+                .OnDelete(DeleteBehavior.SetNull);
+            modelBuilder.Entity<DeviceClaim>()
+                .HasOne(c => c.Device).WithMany()
+                .HasForeignKey(c => c.DeviceId)
+                .OnDelete(DeleteBehavior.SetNull);
+            modelBuilder.Entity<DeviceClaim>()
+                .HasOne<AppUser>().WithMany()
+                .HasForeignKey(c => c.CreatedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
 
             modelBuilder.Entity<Device>()
                 .HasOne(d => d.OwnerTeam).WithMany(t => t.Devices)

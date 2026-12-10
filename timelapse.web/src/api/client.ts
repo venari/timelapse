@@ -26,6 +26,7 @@ import type {
   ViewpointRequest,
   Assignment,
   ImageSource,
+  DeviceClaim,
 } from '@/types';
 
 // Server error message from a failed call ({ error: "..." } bodies), else the axios message.
@@ -483,6 +484,24 @@ export const api = {
 
   async setDeviceOwner(deviceId: number, teamId: number | null): Promise<Device> {
     const response = await apiClient.put<Device>(`/api/Devices/${deviceId}/Owner`, { teamId });
+    return response.data;
+  },
+
+  // Camera claim codes - see DeviceClaimsController.
+  async getDeviceClaims(teamId: number, viewpointId?: number): Promise<DeviceClaim[]> {
+    const q = new URLSearchParams({ teamId: String(teamId) });
+    if (viewpointId != null) q.set('viewpointId', String(viewpointId));
+    const response = await apiClient.get<DeviceClaim[]>(`/api/DeviceClaims?${q}`);
+    return response.data;
+  },
+
+  async createDeviceClaim(teamId: number, viewpointId?: number): Promise<DeviceClaim> {
+    const response = await apiClient.post<DeviceClaim>('/api/DeviceClaims', { teamId, viewpointId: viewpointId ?? null });
+    return response.data;
+  },
+
+  async cancelDeviceClaim(id: number): Promise<DeviceClaim> {
+    const response = await apiClient.delete<DeviceClaim>(`/api/DeviceClaims/${id}`);
     return response.data;
   },
 };

@@ -14,6 +14,7 @@ import { CameraAssignPanel } from '@/components/CameraAssignPanel';
 import { AssignmentHistory } from '@/components/AssignmentHistory';
 import { LastSeen } from '@/components/DeviceCard';
 import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
+import { DeviceClaimCard } from '@/components/DeviceClaimCard';
 import { batteryColor, showViewpointNames } from '@/lib/siteUi';
 import type { TimelineMarker } from '@/components/ImageTimeline';
 import { Battery, Camera, Loader2, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
@@ -282,8 +283,21 @@ function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoin
           <CardHeader>
             <CardTitle>{camera ? 'Swap or remove camera' : 'Put a camera here'}</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-6">
             <CameraAssignPanel viewpoint={viewpoint} onChanged={onChanged} />
+            <div className="border-t pt-4">
+              <DeviceClaimCard
+                embedded
+                teamId={site.teamId}
+                viewpointId={viewpoint.id}
+                title="Or add a new camera here"
+                description={
+                  camera
+                    ? `A camera that isn't on EnviroEyes yet (or one your team owns). It replaces ${camera.name}, which goes to maintenance.`
+                    : "A camera that isn't on EnviroEyes yet (or one your team owns) - it goes straight onto this spot."
+                }
+              />
+            </div>
           </CardContent>
         </Card>
       )}

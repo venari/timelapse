@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using timelapse.core.models;
 using timelapse.infrastructure;
 
@@ -6,6 +7,82 @@ namespace timelapse.api.Helpers
 {
     public static class CameraAssignmentHelpers
     {
+        // Put a camera at a viewpoint from `at`, in one go:
+        // - whatever assignment the camera had at `at` ends there (it's moving),
+        // - whatever camera the viewpoint had at `at` ends there (it's being swapped out - it goes
+        //   to maintenance),
+        // - the new assignment runs until the camera's or the viewpoint's next assignment after
+        //   `at`, if either has one (so a back-dated insert fits into existing history), else
+        //   open-ended.
+        // The caller must be inside a transaction (the histories are locked FOR UPDATE until it
+        // ends), and saves with SaveAssignmentChanges() then commits. `viewpoint.Site` must be
+        // loaded. Returns the new (unsaved) assignment, or a conflict message.
+        // Shared by AssignmentsController.Assign and DeviceClaimsController.Redeem.
+        public static (CameraAssignment? assignment, string? conflict) AddAssignment(this AppDbContext db,
+            Device device, Viewpoint viewpoint, DateTime at, string reason, string? userId)
+        {
+            // Lock both histories so two simultaneous swaps can't interleave.
+            var related = db.CameraAssignments
+                .FromSqlInterpolated($"SELECT * FROM camera_assignments WHERE device_id = {device.Id} OR viewpoint_id = {viewpoint.Id} FOR UPDATE")
+                .ToList();
+
+            foreach (var a in related.Where(a => a.StartTime < at && (a.EndTime == null || a.EndTime > at)))
+            {
+                if (a.DeviceId == device.Id && a.ViewpointId == viewpoint.Id)
+                {
+                    return (null, "That camera is already at that viewpoint then.");
+                }
+                a.EndTime = at;
+                a.EndReason = reason != "" ? reason
+                    : a.DeviceId == device.Id ? $"Moved to {viewpoint.Site.Name}"
+                    : $"Replaced by {device.Name}";
+            }
+
+            var nextStart = related
+                .Where(a => a.StartTime >= at)
+                .Select(a => (DateTime?)a.StartTime)
+                .Min();
+
+            if (nextStart == at)
+            {
+                return (null, "That camera or viewpoint already has an assignment starting at that moment.");
+            }
+
+            var assignment = new CameraAssignment
+            {
+                DeviceId = device.Id,
+                ViewpointId = viewpoint.Id,
+                StartTime = at,
+                EndTime = nextStart,
+                CreatedByUserId = userId
+            };
+            db.CameraAssignments.Add(assignment);
+            return (assignment, null);
+        }
+
+        // SaveChanges, with the database's assignment constraint violations (overlaps, an end
+        // before the start) turned into a message instead of an exception. Null = saved.
+        public static string? SaveAssignmentChanges(this AppDbContext db)
+        {
+            try
+            {
+                db.SaveChanges();
+                return null;
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException pg)
+            {
+                var error = pg.ConstraintName switch
+                {
+                    "ex_camera_assignments_device_no_overlap" => "That camera is already assigned somewhere else for part of that time.",
+                    "ex_camera_assignments_viewpoint_no_overlap" => "That viewpoint already has a camera for part of that time.",
+                    "ck_camera_assignments_end_after_start" => "The end has to be after the start.",
+                    _ => null
+                };
+                if (error == null) throw;
+                return error;
+            }
+        }
+
         // The viewpoint a camera was assigned to at a moment, or null if it was in maintenance
         // then. Assignment ranges are half-open [StartTime, EndTime).
         public static int? ViewpointIdAt(this AppDbContext db, int deviceId, DateTime timestamp)

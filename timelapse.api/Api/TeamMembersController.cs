@@ -120,6 +120,8 @@ namespace timelapse.api{
                 MyRole = _access.TeamRoles.TryGetValue(id, out var role) ? role.ToString() : null,
                 CanRename = MyRole(id) == TeamRole.Owner,
                 CanManageMembers = canManageMembers,
+                // Team admins (and staff) can make camera claim codes - see DeviceClaimsController.
+                CanAddCameras = _access.CanManageTeamContent(id) && !team.Archived,
                 AssignableRoles = AssignableRoles(id).Select(r => r.ToString()),
                 Members = members,
                 Invites = invites,

@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
+using timelapse.api.Helpers;
 using timelapse.api.Services;
 using timelapse.core.models;
 using timelapse.infrastructure;
@@ -88,45 +88,15 @@ namespace timelapse.api{
 
             using var tx = _db.Database.BeginTransaction();
 
-            // Lock both histories so two simultaneous swaps can't interleave.
-            var related = _db.CameraAssignments
-                .FromSqlInterpolated($"SELECT * FROM camera_assignments WHERE device_id = {device.Id} OR viewpoint_id = {viewpoint.Id} FOR UPDATE")
-                .ToList();
-
-            foreach(var a in related.Where(a => a.StartTime < at && (a.EndTime == null || a.EndTime > at))){
-                if(a.DeviceId == device.Id && a.ViewpointId == viewpoint.Id){
-                    return Conflict(new { error = "That camera is already at that viewpoint then." });
-                }
-                a.EndTime = at;
-                a.EndReason = reason != "" ? reason
-                    : a.DeviceId == device.Id ? $"Moved to {viewpoint.Site.Name}"
-                    : $"Replaced by {device.Name}";
-            }
-
-            var nextStart = related
-                .Where(a => a.StartTime >= at)
-                .Select(a => (DateTime?)a.StartTime)
-                .Min();
-
-            if(nextStart == at){
-                return Conflict(new { error = "That camera or viewpoint already has an assignment starting at that moment." });
-            }
-
-            var assignment = new CameraAssignment {
-                DeviceId = device.Id,
-                ViewpointId = viewpoint.Id,
-                StartTime = at,
-                EndTime = nextStart,
-                CreatedByUserId = _access.UserId
-            };
-            _db.CameraAssignments.Add(assignment);
+            var (assignment, conflict) = _db.AddAssignment(device, viewpoint, at, reason, _access.UserId);
+            if(conflict != null) return Conflict(new { error = conflict });
 
             var error = TrySave();
             if(error != null) return error;
             tx.Commit();
 
             _logger.LogInformation("Camera {DeviceId} assigned to viewpoint {ViewpointId} (site {SiteId}) from {At:o} by {UserId}", device.Id, viewpoint.Id, viewpoint.SiteId, at, _access.UserId);
-            return Summary(assignment.Id);
+            return Summary(assignment!.Id);
         }
 
         // Take the camera off its viewpoint at At (default now) - it goes to maintenance.
@@ -211,19 +181,8 @@ namespace timelapse.api{
 
         // Overlap / end-before-start violations from the database's constraints -> 409.
         private ActionResult? TrySave(){
-            try {
-                _db.SaveChanges();
-                return null;
-            } catch(DbUpdateException ex) when (ex.InnerException is PostgresException pg) {
-                var error = pg.ConstraintName switch {
-                    "ex_camera_assignments_device_no_overlap" => "That camera is already assigned somewhere else for part of that time.",
-                    "ex_camera_assignments_viewpoint_no_overlap" => "That viewpoint already has a camera for part of that time.",
-                    "ck_camera_assignments_end_after_start" => "The end has to be after the start.",
-                    _ => null
-                };
-                if(error == null) throw;
-                return Conflict(new { error });
-            }
+            var error = _db.SaveAssignmentChanges();
+            return error == null ? null : Conflict(new { error });
         }
 
         private object Summary(int id) =>
