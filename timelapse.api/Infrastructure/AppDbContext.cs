@@ -242,11 +242,35 @@ namespace timelapse.infrastructure
             // _logger.LogInformation("_configuration[\"KeyVaultName\"]");
             // _logger.LogInformation(_configuration["KeyVaultName"]);
 
-            var connectionString = _configuration.GetConnectionString("DefaultConnection");
+            var connectionString = WithPoolCap(_configuration.GetConnectionString("DefaultConnection"));
             // _logger.LogInformation(connectionString);
             optionsBuilder.UseNpgsql(connectionString)
             // , npgsqlOptions => npgsqlOptions.CommandTimeout(300)) // If we're running a particularly slow migration - e.g. adding missing indexes
             .UseSnakeCaseNamingConvention();
+        }
+
+        // Npgsql pools up to 100 connections per process by default. The Burstable B1ms database
+        // allows about 50 in total, and during a deploy the old and new app processes overlap - so
+        // uncapped, the two can use them all up and every query fails ("too many clients") until
+        // the old one exits. A connection string that sets its own Maximum Pool Size keeps it.
+        private const int DefaultMaxPoolSize = 20;
+        private static readonly string[] MaxPoolSizeKeys = { "Maximum Pool Size", "Max Pool Size", "MaxPoolSize" };
+
+        private static string? WithPoolCap(string? connectionString)
+        {
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                return connectionString;
+            }
+            // NpgsqlConnectionStringBuilder.ContainsKey is true for any keyword Npgsql knows, set or
+            // not - so check the raw keys (case-insensitive) for each way of spelling it.
+            var raw = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
+            if (MaxPoolSizeKeys.Any(raw.ContainsKey))
+            {
+                return connectionString;
+            }
+            var builder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString) { MaxPoolSize = DefaultMaxPoolSize };
+            return builder.ConnectionString;
         }
     }
 }

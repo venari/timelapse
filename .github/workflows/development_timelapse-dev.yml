@@ -14,13 +14,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
       - name: Set up .NET Core
-        uses: actions/setup-dotnet@v1
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-          include-prerelease: true
 
       - name: Build with dotnet
         run: dotnet build timelapse.api --configuration Release
@@ -28,11 +27,16 @@ jobs:
       - name: dotnet publish
         run: dotnet publish timelapse.api -c Release -o ${{env.DOTNET_ROOT}}/myapp
 
+      # One zip, deployed as a whole: with WEBSITE_RUN_FROM_PACKAGE=1 set on the app, App Service
+      # mounts it read-only and restarts once, instead of overwriting files under the running app.
+      - name: Package
+        run: cd ${{env.DOTNET_ROOT}}/myapp && zip -qr ${{ github.workspace }}/app.zip .
+
       - name: Upload artifact for deployment job
         uses: actions/upload-artifact@v4
         with:
           name: .net-app
-          path: ${{env.DOTNET_ROOT}}/myapp
+          path: app.zip
 
   deploy:
     runs-on: ubuntu-latest
@@ -49,9 +53,22 @@ jobs:
 
       - name: Deploy to Azure Web App
         id: deploy-to-webapp
-        uses: azure/webapps-deploy@v2
+        uses: azure/webapps-deploy@v3
         with:
           app-name: 'timelapse-dev'
           slot-name: 'Production'
           publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_C771AA7903E94D6A87E16741BCB7A012 }}
-          package: .
+          package: app.zip
+
+      # The deploy step returns before the new version is actually serving - wait until /healthz
+      # (which needs the database) answers, so a green run means dev really is up.
+      - name: Wait until healthy
+        run: |
+          for i in $(seq 1 60); do
+            status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://timelapse-dev.azurewebsites.net/healthz || true)
+            echo "attempt $i: $status"
+            if [ "$status" = "200" ]; then exit 0; fi
+            sleep 5
+          done
+          echo "timelapse-dev not healthy after 5 minutes"
+          exit 1
