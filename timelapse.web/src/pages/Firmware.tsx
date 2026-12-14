@@ -69,7 +69,7 @@ export function Firmware() {
         <h1 className="text-4xl font-bold mb-2">Firmware</h1>
         <p className="text-muted-foreground">
           ESP32 images for over-the-air updates. Upload a build (
-          <code>esp32/envirocam/.pio/build/&lt;env&gt;/firmware.bin</code>, or run{' '}
+          <code className="break-all">esp32/envirocam/.pio/build/&lt;env&gt;/firmware.bin</code>, or run{' '}
           <code>scripts/upload_firmware.py</code>), then choose it under Firmware on a device's edit
           page. The version and board are read from the image itself.
         </p>

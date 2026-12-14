@@ -6,6 +6,7 @@ import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
 import { SetupApButton } from '@/components/SetupApButton';
 import { PlacementLine } from '@/components/PlacementLine';
 import { LocationHistoryCard } from '@/components/LocationHistoryCard';
+import { DeviceNav, TelemetryPreview } from '@/components/DeviceNav';
 import { timelineSchedule } from '@/lib/siteUi';
 import { Loader2 } from 'lucide-react';
 
@@ -48,6 +49,7 @@ export function ImageView() {
           <h1 className="text-4xl font-bold mb-2">{device.name}</h1>
           <p className="text-muted-foreground">Camera feed - every image this camera has taken</p>
           <PlacementLine device={device} />
+          <DeviceNav device={device} />
         </div>
         {device.canManage && !device.retired && (
           <div className="flex flex-col items-end gap-2">
@@ -59,6 +61,10 @@ export function ImageView() {
             <SetupApButton device={device} />
           </div>
         )}
+      </div>
+
+      <div className="mb-6">
+        <TelemetryPreview device={device} />
       </div>
 
       <ImagePlayer

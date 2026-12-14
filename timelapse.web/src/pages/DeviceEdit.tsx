@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { PlacementLine } from '@/components/PlacementLine';
 import { DeviceOwnerCard } from '@/components/DeviceOwnerCard';
 import { PrivacyMaskEditor } from '@/components/PrivacyMaskEditor';
+import { DeviceNav } from '@/components/DeviceNav';
 import { LastSeen } from '@/components/DeviceCard';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { DeviceUpdateRequest } from '@/types';
@@ -248,6 +249,7 @@ export function DeviceEdit() {
       <div className="mb-6">
         <h1 className="text-4xl font-bold mb-2">Edit {device?.name}</h1>
         <p className="text-muted-foreground">Update device settings, camera configuration and network</p>
+        {device && <DeviceNav device={device} />}
       </div>
 
       {currentUser?.isStaff && device && <DeviceOwnerCard device={device} />}

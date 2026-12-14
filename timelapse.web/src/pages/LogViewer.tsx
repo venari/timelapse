@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Loader2, Download, RefreshCw, FileWarning } from 'lucide-react';
+import { DeviceNav } from '@/components/DeviceNav';
 
 const WORD_WRAP_STORAGE_KEY = 'logViewer.wordWrap';
 
@@ -134,6 +135,7 @@ export function LogViewer() {
       <div className="mb-6">
         <h1 className="text-4xl font-bold mb-2">{device?.name || 'Loading...'}</h1>
         <p className="text-muted-foreground">Device Logs</p>
+        {device && <DeviceNav device={device} />}
       </div>
 
       <Card className="mb-6">
