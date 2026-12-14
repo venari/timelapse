@@ -281,10 +281,10 @@ function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoin
 
       {masking && (
         <PrivacyMaskEditor
-          description="Areas to black out of every photo taken from this spot, whichever camera is here - e.g. a neighbour's windows or yard."
+          description="Areas to hide in every photo taken from this spot, whichever camera is here - e.g. a neighbour's windows or yard."
           queryKey={['privacyMask', 'viewpoint', viewpoint.id]}
           load={() => api.getViewpointPrivacyMask(viewpoint.id)}
-          save={(polygons) => api.setViewpointPrivacyMask(viewpoint.id, polygons)}
+          save={(polygons, style) => api.setViewpointPrivacyMask(viewpoint.id, polygons, style)}
         />
       )}
 

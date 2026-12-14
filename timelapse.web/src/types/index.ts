@@ -463,11 +463,17 @@ export interface DeviceClaim {
 // fractions (0-1) of the photo's width and height.
 export type MaskPolygon = [number, number][];
 
+// How masked areas are hidden: painted black, or pixelated into coarse blocks (1/40 of the
+// photo's width) - which keeps a sense of the scene, e.g. that a car is parked there.
+export type MaskStyle = 'black' | 'pixelate';
+
 export interface PrivacyMask {
   polygons: MaskPolygon[];
+  style: MaskStyle;
   // Viewpoint masks only: the current camera's own mask, shown read-only (it may belong to
   // another team).
   cameraPolygons?: MaskPolygon[];
+  cameraStyle?: MaskStyle;
   canEdit: boolean;
   // The most recent photo, to draw on. May already have the old mask burnt in.
   latestImageId: number | null;

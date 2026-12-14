@@ -28,6 +28,7 @@ import type {
   ImageSource,
   DeviceClaim,
   MaskPolygon,
+  MaskStyle,
   PrivacyMask,
 } from '@/types';
 
@@ -185,8 +186,8 @@ export const api = {
     return response.data;
   },
 
-  async setDevicePrivacyMask(deviceId: number, polygons: MaskPolygon[]): Promise<PrivacyMask> {
-    const response = await apiClient.put<PrivacyMask>(`/api/Devices/${deviceId}/PrivacyMask`, { polygons });
+  async setDevicePrivacyMask(deviceId: number, polygons: MaskPolygon[], style: MaskStyle): Promise<PrivacyMask> {
+    const response = await apiClient.put<PrivacyMask>(`/api/Devices/${deviceId}/PrivacyMask`, { polygons, style });
     return response.data;
   },
 
@@ -195,8 +196,8 @@ export const api = {
     return response.data;
   },
 
-  async setViewpointPrivacyMask(viewpointId: number, polygons: MaskPolygon[]): Promise<PrivacyMask> {
-    const response = await apiClient.put<PrivacyMask>(`/api/Viewpoints/${viewpointId}/PrivacyMask`, { polygons });
+  async setViewpointPrivacyMask(viewpointId: number, polygons: MaskPolygon[], style: MaskStyle): Promise<PrivacyMask> {
+    const response = await apiClient.put<PrivacyMask>(`/api/Viewpoints/${viewpointId}/PrivacyMask`, { polygons, style });
     return response.data;
   },
 

@@ -611,10 +611,10 @@ export function DeviceEdit() {
       {deviceId && (
         <div className="mt-6">
           <PrivacyMaskEditor
-            description="Areas to black out of every photo this camera takes, wherever it's installed. Sites it's on can add their own areas too."
+            description="Areas to hide in every photo this camera takes, wherever it's installed. Sites it's on can add their own areas too."
             queryKey={['privacyMask', 'device', Number(deviceId)]}
             load={() => api.getDevicePrivacyMask(Number(deviceId))}
-            save={(polygons) => api.setDevicePrivacyMask(Number(deviceId), polygons)}
+            save={(polygons, style) => api.setDevicePrivacyMask(Number(deviceId), polygons, style)}
           />
         </div>
       )}

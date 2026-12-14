@@ -108,5 +108,7 @@ namespace timelapse.api{
     public class PrivacyMaskRequest
     {
         public List<double[][]>? Polygons {get; set;}
+        // "black" (default) or "pixelate".
+        public string? Style {get; set;}
     }
 }
