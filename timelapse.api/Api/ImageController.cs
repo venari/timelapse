@@ -64,12 +64,12 @@ namespace timelapse.api{
             // needs masking but can't be decoded is dropped rather than stored unmasked, and still
             // answered 200: anything else makes the camera retry it forever and hold up its backlog.
             var stored = true;
-            var polygons = PrivacyMask.ForUpload(_appDbContext, device, image.Timestamp.ToUniversalTime());
+            var masks = PrivacyMask.ForUpload(_appDbContext, device, image.Timestamp.ToUniversalTime());
             Stream content;
-            if(polygons.Count > 0){
+            if(masks.Count > 0){
                 using var original = new MemoryStream();
                 model.File.CopyTo(original);
-                var masked = PrivacyMask.Apply(original.ToArray(), polygons);
+                var masked = PrivacyMask.Apply(original.ToArray(), masks);
                 if(masked == null){
                     _logger.LogWarning("Dropped image {FileName} from device {DeviceId}: it has a privacy mask but the photo couldn't be decoded ({Bytes} bytes)",
                         model.File.FileName, device.Id, model.File.Length);

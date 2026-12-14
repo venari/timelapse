@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Loader2, Plus, Trash2, Undo2, X } from 'lucide-react';
@@ -6,7 +6,7 @@ import { errorMessage } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { getImageUrl } from '@/lib/imageUtils';
-import type { MaskPolygon, PrivacyMask } from '@/types';
+import type { MaskPolygon, MaskStyle, PrivacyMask } from '@/types';
 
 // How close (screen pixels) a click must be to an area's first point to close it.
 const CLOSE_RADIUS_PX = 12;
@@ -16,13 +16,15 @@ interface PrivacyMaskEditorProps {
   description: string;
   queryKey: unknown[];
   load: () => Promise<PrivacyMask>;
-  save: (polygons: MaskPolygon[]) => Promise<PrivacyMask>;
+  save: (polygons: MaskPolygon[], style: MaskStyle) => Promise<PrivacyMask>;
 }
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
+const STYLE_LABELS: Record<MaskStyle, string> = { black: 'Black', pixelate: 'Pixelate' };
+
 // Draws a privacy mask (Device.PrivacyMask / Viewpoint.PrivacyMask in timelapse.core) over the
-// latest photo: areas the server blacks out of every photo as it arrives. Burnt in, so photos
+// latest photo: areas the server blacks out or pixelates in every photo as it arrives. Burnt in, so photos
 // already taken stay as they are - and the reference photo may already show the old mask.
 export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKey, load, save }: PrivacyMaskEditorProps) {
   const queryClient = useQueryClient();
@@ -30,6 +32,9 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
 
   // null = no unsaved changes (show what the server has).
   const [edited, setEdited] = useState<MaskPolygon[] | null>(null);
+  const [editedStyle, setEditedStyle] = useState<MaskStyle | null>(null);
+  // Per instance: a site page can have several of these open at once.
+  const patternId = `pixelate-${useId().replace(/:/g, '')}`;
   const [drawing, setDrawing] = useState<MaskPolygon | null>(null);
   const [hover, setHover] = useState<[number, number] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -41,9 +46,12 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
   const justDragged = useRef(false);
 
   const polygons = edited ?? data?.polygons ?? [];
+  const style: MaskStyle = editedStyle ?? data?.style ?? 'black';
   const cameraPolygons = data?.cameraPolygons ?? [];
   const canEdit = !!data?.canEdit;
-  const dirty = edited !== null;
+  const dirty = edited !== null || editedStyle !== null;
+  const fillFor = (s: MaskStyle | undefined, opacity: number) =>
+    s === 'pixelate' ? `url(#${patternId})` : `rgba(0,0,0,${opacity})`;
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -56,10 +64,11 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
   }, [data]);
 
   const mutation = useMutation({
-    mutationFn: (next: MaskPolygon[]) => save(next),
+    mutationFn: () => save(polygons, style),
     onSuccess: (result) => {
       queryClient.setQueryData(queryKey, result);
       setEdited(null);
+      setEditedStyle(null);
       setSelected(null);
     },
   });
@@ -199,11 +208,19 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
                 </div>
               )}
               <svg className="absolute inset-0 h-full w-full" viewBox={`0 0 ${size.w || 1} ${size.h || 1}`}>
+                <defs>
+                  {/* Stands in for pixelation, which only the server does. */}
+                  <pattern id={patternId} width={16} height={16} patternUnits="userSpaceOnUse">
+                    <rect width={16} height={16} fill="rgba(120,120,120,0.75)" />
+                    <rect width={8} height={8} fill="rgba(70,70,70,0.75)" />
+                    <rect x={8} y={8} width={8} height={8} fill="rgba(70,70,70,0.75)" />
+                  </pattern>
+                </defs>
                 {cameraPolygons.map((poly, i) => (
                   <polygon
                     key={`camera-${i}`}
                     points={px(poly)}
-                    fill="rgba(0,0,0,0.45)"
+                    fill={fillFor(data.cameraStyle, 0.45)}
                     stroke="#f59e0b"
                     strokeWidth={2}
                     strokeDasharray="6 4"
@@ -214,7 +231,8 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
                   <polygon
                     key={i}
                     points={px(poly)}
-                    fill={selected === i ? 'rgba(0,0,0,0.5)' : 'rgba(0,0,0,0.7)'}
+                    fill={fillFor(style, selected === i ? 0.5 : 0.7)}
+                    fillOpacity={style === 'pixelate' && selected === i ? 0.7 : undefined}
                     stroke={selected === i ? '#3b82f6' : '#ef4444'}
                     strokeWidth={selected === i ? 3 : 2}
                     className={canEdit && !drawing ? 'cursor-pointer' : undefined}
@@ -277,9 +295,42 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
 
             {cameraPolygons.length > 0 && (
               <p className="text-xs text-muted-foreground">
-                Dashed amber areas are the camera's own mask, set by the team that owns it - they're blacked out too.
+                Dashed amber areas are the camera's own mask, set by the team that owns it - they're{' '}
+                {data.cameraStyle === 'pixelate' ? 'pixelated' : 'blacked out'} too.
               </p>
             )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm font-medium">Hide areas by</span>
+              {canEdit ? (
+                <div className="inline-flex rounded-md border p-0.5" role="radiogroup" aria-label="Mask style">
+                  {(Object.keys(STYLE_LABELS) as MaskStyle[]).map((s) => (
+                    <Button
+                      key={s}
+                      type="button"
+                      size="sm"
+                      variant={style === s ? 'default' : 'ghost'}
+                      role="radio"
+                      aria-checked={style === s}
+                      className="h-7"
+                      onClick={() => {
+                        setEditedStyle(s === data.style ? null : s);
+                        mutation.reset();
+                      }}
+                    >
+                      {STYLE_LABELS[s]}
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-sm">{STYLE_LABELS[style]}</span>
+              )}
+              <span className="text-xs text-muted-foreground">
+                {style === 'pixelate'
+                  ? 'Coarse blocks - shapes and colours still show, detail does not.'
+                  : 'Solid black - nothing shows.'}
+              </span>
+            </div>
 
             {canEdit && (
               <div className="flex flex-wrap items-center gap-2">
@@ -329,7 +380,7 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
 
             {canEdit && dirty && !drawing && (
               <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-                <Button type="button" onClick={() => mutation.mutate(polygons)} disabled={mutation.isPending}>
+                <Button type="button" onClick={() => mutation.mutate()} disabled={mutation.isPending}>
                   {mutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                   Save mask
                 </Button>
@@ -338,6 +389,7 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
                   variant="ghost"
                   onClick={() => {
                     setEdited(null);
+                    setEditedStyle(null);
                     setSelected(null);
                   }}
                   disabled={mutation.isPending}
@@ -354,7 +406,7 @@ export function PrivacyMaskEditor({ title = 'Privacy mask', description, queryKe
             )}
 
             <p className="text-xs text-muted-foreground">
-              Masked areas are blacked out of photos when they reach the server, before they're stored. Photos already
+              Masked areas are hidden in photos when they reach the server, before they're stored. Photos already
               taken aren't changed, and the photo above may already show areas masked earlier.
             </p>
           </>

@@ -247,14 +247,14 @@ namespace timelapse.api{
             if(!_access.CanManageSite(viewpoint.Site)){
                 return StatusCode(StatusCodes.Status403Forbidden);
             }
-            var json = PrivacyMask.Normalise(request.Polygons, out var error);
+            var json = PrivacyMask.Normalise(request.Polygons, request.Style, out var error);
             if(error != null){
                 return BadRequest(new { error });
             }
             viewpoint.PrivacyMask = json;
             _db.SaveChanges();
-            _logger.LogInformation("Privacy mask for viewpoint {ViewpointId} set to {PolygonCount} area(s) by user {UserId}",
-                viewpoint.Id, request.Polygons?.Count ?? 0, _access.UserId);
+            _logger.LogInformation("Privacy mask for viewpoint {ViewpointId} set to {PolygonCount} area(s), {MaskStyle}, by user {UserId}",
+                viewpoint.Id, request.Polygons?.Count ?? 0, request.Style ?? "black", _access.UserId);
             return ViewpointPrivacyMaskResult(viewpoint);
         }
 
@@ -264,9 +264,13 @@ namespace timelapse.api{
                 .Where(a => a.ViewpointId == viewpoint.Id && a.StartTime <= now && (a.EndTime == null || a.EndTime > now))
                 .Select(a => a.Device.PrivacyMask)
                 .FirstOrDefault();
+            var mask = PrivacyMask.Parse(viewpoint.PrivacyMask);
+            var camera = PrivacyMask.Parse(cameraMask);
             return new {
-                polygons = PrivacyMask.Parse(viewpoint.PrivacyMask),
-                cameraPolygons = PrivacyMask.Parse(cameraMask),
+                polygons = mask.Polygons,
+                style = PrivacyMask.StyleName(mask.Style),
+                cameraPolygons = camera.Polygons,
+                cameraStyle = PrivacyMask.StyleName(camera.Style),
                 canEdit = _access.CanManageSite(viewpoint.Site),
                 latestImageId = _db.ViewpointImageNear(viewpoint.Id, null, forwards: false)?.Id
             };
