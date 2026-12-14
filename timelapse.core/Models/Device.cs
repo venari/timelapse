@@ -169,6 +169,14 @@ public class Device
     [System.Text.Json.Serialization.JsonIgnore]
     public DateTime? SetupApLastResultAt {get; set;}
 
+    // Privacy mask drawn by the camera's owner team: polygons painted out of every photo this
+    // camera uploads, wherever it is (combined with its viewpoint's mask - see PrivacyMask in
+    // timelapse.api). Burnt in at upload, so it never reaches the board and editing it only
+    // affects photos uploaded afterwards. JSON [[[x,y],...],...], x/y as fractions of the image
+    // width/height; null = none. Not sent to the board (it would only cost bytes on cellular).
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? PrivacyMask {get; set;}
+
     [System.Text.Json.Serialization.JsonIgnore]
     public List<Telemetry> Telemetries {get;} = new List<Telemetry>();
 

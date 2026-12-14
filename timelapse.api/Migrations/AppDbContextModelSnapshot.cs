@@ -467,6 +467,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("power_off");
 
+                    b.Property<string>("PrivacyMask")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("privacy_mask");
+
                     b.Property<bool>("ResetSetupApAttempts")
                         .HasColumnType("boolean")
                         .HasColumnName("reset_setup_ap_attempts");
@@ -1354,6 +1358,10 @@ namespace timelapse.api.Migrations
                     b.Property<int?>("Pitch")
                         .HasColumnType("integer")
                         .HasColumnName("pitch");
+
+                    b.Property<string>("PrivacyMask")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("privacy_mask");
 
                     b.Property<int>("SiteId")
                         .HasColumnType("integer")

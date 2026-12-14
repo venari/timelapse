@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { PlacementLine } from '@/components/PlacementLine';
 import { DeviceOwnerCard } from '@/components/DeviceOwnerCard';
+import { PrivacyMaskEditor } from '@/components/PrivacyMaskEditor';
 import { LastSeen } from '@/components/DeviceCard';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { DeviceUpdateRequest } from '@/types';
@@ -605,6 +606,18 @@ export function DeviceEdit() {
           Save
         </Button>
       </form>
+
+      {/* Saved on its own, not with the form above - it doesn't go to the camera. */}
+      {deviceId && (
+        <div className="mt-6">
+          <PrivacyMaskEditor
+            description="Areas to black out of every photo this camera takes, wherever it's installed. Sites it's on can add their own areas too."
+            queryKey={['privacyMask', 'device', Number(deviceId)]}
+            load={() => api.getDevicePrivacyMask(Number(deviceId))}
+            save={(polygons) => api.setDevicePrivacyMask(Number(deviceId), polygons)}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -60,11 +60,39 @@ namespace timelapse.api{
                 // file = model.file
             };
 
-            string blobName = device.Id + "_" + model.File.FileName;
-            image.BlobUri = _storageHelper.Upload(blobName, model.File.OpenReadStream());
+            // Privacy masks are burnt in before the photo is stored - see PrivacyMask. A photo that
+            // needs masking but can't be decoded is dropped rather than stored unmasked, and still
+            // answered 200: anything else makes the camera retry it forever and hold up its backlog.
+            var stored = true;
+            var polygons = PrivacyMask.ForUpload(_appDbContext, device, image.Timestamp.ToUniversalTime());
+            Stream content;
+            if(polygons.Count > 0){
+                using var original = new MemoryStream();
+                model.File.CopyTo(original);
+                var masked = PrivacyMask.Apply(original.ToArray(), polygons);
+                if(masked == null){
+                    _logger.LogWarning("Dropped image {FileName} from device {DeviceId}: it has a privacy mask but the photo couldn't be decoded ({Bytes} bytes)",
+                        model.File.FileName, device.Id, model.File.Length);
+                    stored = false;
+                    content = Stream.Null;
+                } else {
+                    content = new MemoryStream(masked);
+                }
+            } else {
+                content = model.File.OpenReadStream();
+            }
 
-            // _logger.LogInformation("Add Image");
-            _appDbContext.Images.Add(image);
+            if(stored){
+                string blobName = device.Id + "_" + model.File.FileName;
+                using(content){
+                    image.BlobUri = _storageHelper.Upload(blobName, content);
+                }
+                _appDbContext.Images.Add(image);
+            } else {
+                // Not added to the context, so EF won't fill this in - and the camera reads its
+                // config from the "device" in this reply.
+                image.Device = device;
+            }
             // Before DeviceContactHelper.Record, which would otherwise stamp the request as
             // delivered by this very upload and skew the timings.
             if(model.AdhocRequestId.HasValue){

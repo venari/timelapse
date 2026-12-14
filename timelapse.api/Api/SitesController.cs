@@ -224,6 +224,54 @@ namespace timelapse.api{
             return Ok();
         }
 
+        // --- Privacy masks ---
+
+        // The viewpoint's privacy mask (see Helpers/PrivacyMask), plus the current camera's own mask
+        // read-only: the camera may belong to another team, but its masked areas are part of what
+        // this spot's photos will show. Only the site's admins change the viewpoint's mask.
+        [HttpGet("Viewpoints/{id}/PrivacyMask")]
+        public ActionResult<object> GetViewpointPrivacyMask(int id){
+            var viewpoint = _access.VisibleViewpoints(_db.Viewpoints).Include(v => v.Site).FirstOrDefault(v => v.Id == id);
+            if(viewpoint == null){
+                return NotFound();
+            }
+            return ViewpointPrivacyMaskResult(viewpoint);
+        }
+
+        [HttpPut("Viewpoints/{id}/PrivacyMask")]
+        public ActionResult<object> SetViewpointPrivacyMask(int id, [FromBody] PrivacyMaskRequest request){
+            var viewpoint = _access.VisibleViewpoints(_db.Viewpoints).Include(v => v.Site).FirstOrDefault(v => v.Id == id);
+            if(viewpoint == null){
+                return NotFound();
+            }
+            if(!_access.CanManageSite(viewpoint.Site)){
+                return StatusCode(StatusCodes.Status403Forbidden);
+            }
+            var json = PrivacyMask.Normalise(request.Polygons, out var error);
+            if(error != null){
+                return BadRequest(new { error });
+            }
+            viewpoint.PrivacyMask = json;
+            _db.SaveChanges();
+            _logger.LogInformation("Privacy mask for viewpoint {ViewpointId} set to {PolygonCount} area(s) by user {UserId}",
+                viewpoint.Id, request.Polygons?.Count ?? 0, _access.UserId);
+            return ViewpointPrivacyMaskResult(viewpoint);
+        }
+
+        private object ViewpointPrivacyMaskResult(Viewpoint viewpoint){
+            var now = DateTime.UtcNow;
+            var cameraMask = _db.CameraAssignments
+                .Where(a => a.ViewpointId == viewpoint.Id && a.StartTime <= now && (a.EndTime == null || a.EndTime > now))
+                .Select(a => a.Device.PrivacyMask)
+                .FirstOrDefault();
+            return new {
+                polygons = PrivacyMask.Parse(viewpoint.PrivacyMask),
+                cameraPolygons = PrivacyMask.Parse(cameraMask),
+                canEdit = _access.CanManageSite(viewpoint.Site),
+                latestImageId = _db.ViewpointImageNear(viewpoint.Id, null, forwards: false)?.Id
+            };
+        }
+
         // --- Viewpoint imagery ---
 
         // Each image carries the deviceId that took it, so the UI can mark camera swaps.

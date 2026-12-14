@@ -334,6 +334,47 @@ namespace timelapse.api{
             device.AdhocCaptureDeliveredAt
         };
 
+        // The camera's own privacy mask - see Helpers/PrivacyMask. Anyone who can see the camera can
+        // see the mask; only its owner team's admins change it. latestImageId is the photo to draw on.
+        [HttpGet("{id}/PrivacyMask")]
+        public ActionResult<object> GetPrivacyMask(int id){
+            var device = _access.FindVisibleDevice(id);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            return PrivacyMaskResult(device);
+        }
+
+        [HttpPut("{id}/PrivacyMask")]
+        public ActionResult<object> SetPrivacyMask(int id, [FromBody] PrivacyMaskRequest request){
+            var device = _access.FindVisibleDevice(id);
+            if(device == null){
+                return new NotFoundResult();
+            }
+            if(!_access.CanManageDevice(device)){
+                return new StatusCodeResult(StatusCodes.Status403Forbidden);
+            }
+            var json = PrivacyMask.Normalise(request.Polygons, out var error);
+            if(error != null){
+                return new BadRequestObjectResult(new { error });
+            }
+            device.PrivacyMask = json;
+            _appDbContext.SaveChanges();
+            _logger.LogInformation("Privacy mask for device {DeviceId} set to {PolygonCount} area(s) by user {UserId}",
+                device.Id, request.Polygons?.Count ?? 0, _access.UserId);
+            return PrivacyMaskResult(device);
+        }
+
+        private object PrivacyMaskResult(Device device) => new {
+            polygons = PrivacyMask.Parse(device.PrivacyMask),
+            canEdit = _access.CanManageDevice(device),
+            latestImageId = _appDbContext.Images
+                .Where(i => i.DeviceId == device.Id)
+                .OrderByDescending(i => i.Timestamp)
+                .Select(i => (int?)i.Id)
+                .FirstOrDefault()
+        };
+
         // Remote setup-AP window - see Device.SetupApRequestId. POST asks the board to open its
         // setup hotspot on its next wake; asking again while one is outstanding replaces it.
         // DELETE withdraws an outstanding request (not a window that's already open).
