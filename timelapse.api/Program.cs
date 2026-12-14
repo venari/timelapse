@@ -137,6 +137,9 @@ builder.Services.AddMemoryCache();
 builder.Services.AddScoped<timelapse.api.Services.FirmwareService>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<timelapse.api.Services.AccessService>();
+// GET /healthz - see DatabaseHealthCheck.
+builder.Services.AddHealthChecks()
+    .AddCheck<timelapse.api.Services.DatabaseHealthCheck>("database");
 // Emails to event subscribers, sent in the background after an event is created.
 builder.Services.AddSingleton<timelapse.api.Services.EventNotificationQueue>();
 builder.Services.AddScoped<timelapse.api.Services.EventNotificationService>();
@@ -191,6 +194,11 @@ app.UseSerilogRequestLogging(options =>
 {
     options.EnrichDiagnosticContext = (diag, http) =>
         diag.Set("UserName", http.User.Identity?.Name ?? "anonymous");
+    // Health probes (App Service pings /healthz every minute) stay out of the log unless they fail.
+    options.GetLevel = (http, elapsed, ex) =>
+        ex != null || http.Response.StatusCode >= 500 ? Serilog.Events.LogEventLevel.Error
+        : http.Request.Path.StartsWithSegments("/healthz") ? Serilog.Events.LogEventLevel.Verbose
+        : Serilog.Events.LogEventLevel.Information;
 });
 
 app.UseCors("AllowReactApp");
@@ -207,6 +215,9 @@ app.UseAuthorization();
 
 // The React app (timelapse.web) is the whole UI.
 app.MapGet("/", () => Results.Redirect("/dashboard"));
+
+// 200 "Healthy" once the database answers, else 503 "Unhealthy" - see DatabaseHealthCheck.
+app.MapHealthChecks("/healthz").AllowAnonymous();
 
 // The old Identity (Razor) account pages. Links to them are still in people's inboxes and
 // bookmarks, so send them to the React equivalents, keeping the query string - the tokens use

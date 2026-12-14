@@ -181,6 +181,14 @@ az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_
     Email__ProductName="Envirocam" Email__CompanyName="Venari Ltd" Email__WebsiteUrl="https://venari.co.nz" Email__TimeZone="Pacific/Auckland" --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings LINZApiKey=$LINZApiKey --output none
 az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings ThirdParty_ApiKey=$ThirdParty_ApiKey --output none
+# Deploys run from the zip the GitHub workflow uploads, mounted read-only and swapped in with one
+# restart, instead of overwriting files under the running app (which gave a couple of minutes of
+# 500s after each deploy). Once this is set the app only runs a zip deployed after it - so on an
+# existing app, deploy straight after setting it.
+az webapp config appsettings set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --settings WEBSITE_RUN_FROM_PACKAGE=1 --output none
+# GET /healthz is healthy only once the database answers (DatabaseHealthCheck) - App Service
+# probes it for monitoring and restarts an instance that stays unhealthy.
+az webapp config set --name $AZURE_APP_NAME --resource-group $AZURE_RESOURCE_GROUP --generic-configurations '{"healthCheckPath": "/healthz"}' --output none
 dotnet user-secrets --project timelapse.api set "STORAGE_CONNECTION_STRING" $STORAGE_CONNECTION_STRING
 dotnet user-secrets --project timelapse.api set "SendgridAPIKey" "$SendgridAPIKey"
 dotnet user-secrets --project timelapse.api set "SendgridFromAddress" "$SendgridFromAddress"
