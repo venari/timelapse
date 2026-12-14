@@ -217,7 +217,24 @@ app.UseAuthorization();
 app.MapGet("/", () => Results.Redirect("/dashboard"));
 
 // 200 "Healthy" once the database answers, else 503 "Unhealthy" - see DatabaseHealthCheck.
-app.MapHealthChecks("/healthz").AllowAnonymous();
+// X-App-Version is the git commit this build came from (the deploy workflow publishes with
+// SourceRevisionId), so the workflow can wait for the version it just deployed rather than
+// taking the old one - which keeps answering for a minute or two - as success.
+var appVersion = typeof(Program).Assembly
+    .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+    .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+    .FirstOrDefault()?.InformationalVersion is string informational && informational.Contains('+')
+        ? informational[(informational.IndexOf('+') + 1)..]
+        : "unknown";
+app.MapHealthChecks("/healthz", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    ResponseWriter = async (http, report) =>
+    {
+        http.Response.Headers["X-App-Version"] = appVersion;
+        http.Response.ContentType = "text/plain";
+        await http.Response.WriteAsync(report.Status.ToString());
+    },
+}).AllowAnonymous();
 
 // The old Identity (Razor) account pages. Links to them are still in people's inboxes and
 // bookmarks, so send them to the React equivalents, keeping the query string - the tokens use
