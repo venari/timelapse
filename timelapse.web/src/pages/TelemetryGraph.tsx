@@ -35,6 +35,7 @@ import {
   ComposedChart,
 } from 'recharts';
 import { format } from 'date-fns';
+import { DeviceNav, LatestPhotoPreview } from '@/components/DeviceNav';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -297,15 +298,22 @@ export function TelemetryGraph() {
         <div>
           <h1 className="text-4xl font-bold mb-2">{device?.name || 'Loading...'}</h1>
           <p className="text-muted-foreground">Telemetry Graphs</p>
+          {device && <DeviceNav device={device} />}
         </div>
         {device && (
-          <div className="flex flex-col items-end gap-2">
-            <AdhocCaptureButton
-              deviceId={device.id}
-              requestedAt={device.adhocCaptureRequestedAt}
-              deliveredAt={device.adhocCaptureDeliveredAt}
-            />
-            <SetupApButton device={device} />
+          <div className="flex flex-wrap items-end gap-4">
+            <LatestPhotoPreview device={device} />
+            {/* Same rule as the camera's photos page: only its owner team's admins can ask. */}
+            {device.canManage && !device.retired && (
+              <div className="flex flex-col items-end gap-2">
+                <AdhocCaptureButton
+                  deviceId={device.id}
+                  requestedAt={device.adhocCaptureRequestedAt}
+                  deliveredAt={device.adhocCaptureDeliveredAt}
+                />
+                <SetupApButton device={device} />
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -345,7 +353,7 @@ export function TelemetryGraph() {
 
         {/* Shared zoom / pan controls - every chart uses the same x-axis window */}
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <Button
               variant="outline"
               size="sm"
