@@ -127,6 +127,8 @@ namespace timelapse.infrastructure
             modelBuilder.Entity<Viewpoint>()
                 .HasOne(v => v.Site).WithMany(s => s.Viewpoints)
                 .OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<Viewpoint>().Property(v => v.PrivacyMask).HasColumnType("jsonb");
+            modelBuilder.Entity<Device>().Property(d => d.PrivacyMask).HasColumnType("jsonb");
             modelBuilder.Entity<CameraAssignment>()
                 .HasOne(a => a.Viewpoint).WithMany(v => v.CameraAssignments)
                 .OnDelete(DeleteBehavior.Restrict);

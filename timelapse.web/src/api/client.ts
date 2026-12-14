@@ -27,6 +27,8 @@ import type {
   Assignment,
   ImageSource,
   DeviceClaim,
+  MaskPolygon,
+  PrivacyMask,
 } from '@/types';
 
 // Server error message from a failed call ({ error: "..." } bodies), else the axios message.
@@ -176,6 +178,26 @@ export const api = {
 
   async cancelViewpointPhoto(viewpointId: number): Promise<void> {
     await apiClient.delete(`/api/Viewpoints/${viewpointId}/AdhocCapture`);
+  },
+
+  async getDevicePrivacyMask(deviceId: number): Promise<PrivacyMask> {
+    const response = await apiClient.get<PrivacyMask>(`/api/Devices/${deviceId}/PrivacyMask`);
+    return response.data;
+  },
+
+  async setDevicePrivacyMask(deviceId: number, polygons: MaskPolygon[]): Promise<PrivacyMask> {
+    const response = await apiClient.put<PrivacyMask>(`/api/Devices/${deviceId}/PrivacyMask`, { polygons });
+    return response.data;
+  },
+
+  async getViewpointPrivacyMask(viewpointId: number): Promise<PrivacyMask> {
+    const response = await apiClient.get<PrivacyMask>(`/api/Viewpoints/${viewpointId}/PrivacyMask`);
+    return response.data;
+  },
+
+  async setViewpointPrivacyMask(viewpointId: number, polygons: MaskPolygon[]): Promise<PrivacyMask> {
+    const response = await apiClient.put<PrivacyMask>(`/api/Viewpoints/${viewpointId}/PrivacyMask`, { polygons });
+    return response.data;
   },
 
   async requestSetupAp(deviceId: number): Promise<void> {

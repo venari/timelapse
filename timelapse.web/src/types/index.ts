@@ -457,3 +457,18 @@ export interface DeviceClaim {
   lastErrorAt: string | null;
   lastErrorSerialNumber: string | null;
 }
+
+// A privacy mask: areas blacked out of a camera's photos as they're uploaded (burnt in on the
+// server - see Helpers/PrivacyMask in timelapse.api). Each polygon is a list of [x, y] points as
+// fractions (0-1) of the photo's width and height.
+export type MaskPolygon = [number, number][];
+
+export interface PrivacyMask {
+  polygons: MaskPolygon[];
+  // Viewpoint masks only: the current camera's own mask, shown read-only (it may belong to
+  // another team).
+  cameraPolygons?: MaskPolygon[];
+  canEdit: boolean;
+  // The most recent photo, to draw on. May already have the old mask burnt in.
+  latestImageId: number | null;
+}

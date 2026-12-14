@@ -15,9 +15,10 @@ import { AssignmentHistory } from '@/components/AssignmentHistory';
 import { LastSeen } from '@/components/DeviceCard';
 import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
 import { DeviceClaimCard } from '@/components/DeviceClaimCard';
+import { PrivacyMaskEditor } from '@/components/PrivacyMaskEditor';
 import { batteryColor, showViewpointNames } from '@/lib/siteUi';
 import type { TimelineMarker } from '@/components/ImageTimeline';
-import { Battery, Camera, Loader2, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
+import { Battery, Camera, EyeOff, Loader2, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
 import type { Site, Viewpoint } from '@/types';
 
 // A site: one tab per viewpoint (hidden for a single-camera site), each showing its imagery
@@ -193,6 +194,7 @@ export function SiteView() {
 
 function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoint: Viewpoint; onChanged: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [masking, setMasking] = useState(false);
   const camera = viewpoint.currentCamera;
   const assignments = viewpoint.assignments ?? [];
 
@@ -257,6 +259,12 @@ function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoin
               {showViewpointNames(site) ? 'Edit viewpoint' : 'Camera position'}
             </Button>
           )}
+          {site.canManage && (
+            <Button variant="ghost" size="sm" onClick={() => setMasking(!masking)}>
+              <EyeOff className="h-4 w-4 mr-2" />
+              {masking ? 'Hide privacy mask' : 'Privacy mask'}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -269,6 +277,15 @@ function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoin
             <ViewpointForm site={site} viewpoint={viewpoint} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />
           </CardContent>
         </Card>
+      )}
+
+      {masking && (
+        <PrivacyMaskEditor
+          description="Areas to black out of every photo taken from this spot, whichever camera is here - e.g. a neighbour's windows or yard."
+          queryKey={['privacyMask', 'viewpoint', viewpoint.id]}
+          load={() => api.getViewpointPrivacyMask(viewpoint.id)}
+          save={(polygons) => api.setViewpointPrivacyMask(viewpoint.id, polygons)}
+        />
       )}
 
       <ImagePlayer

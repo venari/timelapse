@@ -66,6 +66,11 @@ public class Viewpoint
     public int? Pitch {get; set;}
     public int? HeightMM {get; set;}
     public bool Archived {get; set;} = false;
+    // Privacy mask drawn by the site's team, painted out of every photo taken by a camera while
+    // it's assigned here - same format and rules as Device.PrivacyMask. Belongs to the spot, so it
+    // carries over to a replacement camera (which may need it nudging if its framing differs).
+    [JsonIgnore]
+    public string? PrivacyMask {get; set;}
 
     [JsonIgnore]
     public List<CameraAssignment> CameraAssignments {get;} = new();

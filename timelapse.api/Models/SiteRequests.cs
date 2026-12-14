@@ -100,3 +100,13 @@ namespace timelapse.api{
         public int? TeamId {get; set;}
     }
 }
+
+namespace timelapse.api{
+
+    // PUT api/Devices/{id}/PrivacyMask and api/Viewpoints/{id}/PrivacyMask: the whole mask,
+    // replacing the old one; empty = no mask. See Helpers/PrivacyMask.
+    public class PrivacyMaskRequest
+    {
+        public List<double[][]>? Polygons {get; set;}
+    }
+}
