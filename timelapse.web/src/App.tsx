@@ -19,6 +19,7 @@ const EventCreate = lazy(() => import('@/pages/EventCreate').then((m) => ({ defa
 const EventDetail = lazy(() => import('@/pages/EventDetail').then((m) => ({ default: m.EventDetail })));
 const EventEdit = lazy(() => import('@/pages/EventEdit').then((m) => ({ default: m.EventEdit })));
 const Firmware = lazy(() => import('@/pages/Firmware').then((m) => ({ default: m.Firmware })));
+const CameraTrends = lazy(() => import('@/pages/CameraTrends').then((m) => ({ default: m.CameraTrends })));
 const Cameras = lazy(() => import('@/pages/Cameras').then((m) => ({ default: m.Cameras })));
 const SiteView = lazy(() => import('@/pages/SiteView').then((m) => ({ default: m.SiteView })));
 const Teams = lazy(() => import('@/pages/Teams').then((m) => ({ default: m.Teams })));
@@ -72,6 +73,7 @@ function App() {
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/site/:siteId" element={<SiteView />} />
             <Route path="/cameras" element={<Cameras />} />
+            <Route path="/cameras/trends" element={<CameraTrends />} />
             <Route path="/teams" element={<Teams />} />
             <Route path="/team/:teamId" element={<TeamView />} />
             <Route path="/device/:deviceId" element={<ImageView />} />

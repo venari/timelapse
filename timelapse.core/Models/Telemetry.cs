@@ -22,6 +22,12 @@ public class Telemetry
     public int? PendingTelemetry {get; set;}
     public int? UploadedTelemetry {get; set;}
 
+    // When the API received this reading (UTC); Timestamp is when the board recorded it. A board
+    // clearing a backlog sends readings hours old, all with one ReceivedAt. Null for rows from
+    // before this was recorded (2026-12). Not serialised - see Image.ReceivedAt.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? ReceivedAt {get; set;}
+
     [Required]
     public int DeviceId {get; set;}
     public Device Device {get; set;}

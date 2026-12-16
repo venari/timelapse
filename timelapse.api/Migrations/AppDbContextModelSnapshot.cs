@@ -970,6 +970,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("device_id");
 
+                    b.Property<DateTime?>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_at");
+
                     b.Property<DateTime>("Timestamp")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("timestamp");
@@ -1259,6 +1263,10 @@ namespace timelapse.api.Migrations
                     b.Property<int?>("PendingTelemetry")
                         .HasColumnType("integer")
                         .HasColumnName("pending_telemetry");
+
+                    b.Property<DateTime?>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_at");
 
                     b.Property<string>("Status")
                         .HasColumnType("text")
