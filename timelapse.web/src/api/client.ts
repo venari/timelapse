@@ -30,6 +30,7 @@ import type {
   MaskPolygon,
   MaskStyle,
   PrivacyMask,
+  Trends,
 } from '@/types';
 
 // Server error message from a failed call ({ error: "..." } bodies), else the axios message.
@@ -280,6 +281,21 @@ export const api = {
     const response = await apiClient.get<Image[]>(
       `/api/Image/GetImagesBetweenDates?deviceId=${deviceId}&startDate=${startDate}&endDate=${endDate}`
     );
+    return response.data;
+  },
+
+  // Camera trends: every camera the user's teams own, bucketed by hour (up to 31 days) or day.
+  async getTrends(params: {
+    from: string;
+    to: string;
+    bucket: 'hour' | 'day';
+    tz: string;
+    includeRetired: boolean;
+    minGapMinutes: number;
+  }): Promise<Trends> {
+    const response = await apiClient.get<Trends>('/api/Trends', {
+      params: { ...params, includeRetired: params.includeRetired || undefined },
+    });
     return response.data;
   },
 

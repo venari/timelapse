@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { api, errorMessage } from '@/api/client';
 import { DeviceCard } from '@/components/DeviceCard';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -50,7 +51,10 @@ export function Cameras() {
       <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-4xl font-bold mb-2">Cameras</h1>
-          <p className="text-muted-foreground">Camera hardware, status and where each one is</p>
+          <p className="text-muted-foreground">
+            Camera hardware, status and where each one is ·{' '}
+            <Link to="/cameras/trends" className="underline">Trends</Link>
+          </p>
         </div>
         <Tabs value={filter} onValueChange={(v) => setFilter(v as Filter)}>
           <TabsList>

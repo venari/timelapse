@@ -64,7 +64,8 @@ namespace timelapse.api{
                 UploadedImages = model.UploadedImages,
                 PendingTelemetry = model.PendingTelemetry,
                 UploadedTelemetry = model.UploadedTelemetry,
-                UptimeSeconds = model.UptimeSeconds
+                UptimeSeconds = model.UptimeSeconds,
+                ReceivedAt = DateTime.UtcNow
             };
             _appDbContext.Telemetry.Add(telemetry);
             DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard);
@@ -117,6 +118,7 @@ namespace timelapse.api{
                 return new BadRequestObjectResult($"At most {MaxBatchRecords} records per batch");
             }
 
+            var receivedAt = DateTime.UtcNow;
             var saved = records.Select(r => new Telemetry(){
                 DeviceId = device.Id,
                 Timestamp = r.Timestamp.HasValue ? r.Timestamp.Value : DateTime.Now.ToUniversalTime(),
@@ -128,7 +130,8 @@ namespace timelapse.api{
                 UploadedImages = r.UploadedImages,
                 PendingTelemetry = r.PendingTelemetry,
                 UploadedTelemetry = r.UploadedTelemetry,
-                UptimeSeconds = r.UptimeSeconds
+                UptimeSeconds = r.UptimeSeconds,
+                ReceivedAt = receivedAt
             }).ToList();
 
             _appDbContext.Telemetry.AddRange(saved);

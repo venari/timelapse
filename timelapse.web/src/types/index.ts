@@ -478,3 +478,90 @@ export interface PrivacyMask {
   // The most recent photo, to draw on. May already have the old mask burnt in.
   latestImageId: number | null;
 }
+
+// GET api/Trends - the camera trends page. All times UTC ISO strings; buckets start at the
+// viewer's local hour/midnight (the tz sent).
+export interface TrendsDevice {
+  id: number;
+  name: string;
+  shortDescription: string | null;
+  retired: boolean;
+  supportMode: boolean;
+  monitoringMode: boolean;
+  hibernateMode: boolean;
+  powerOff: boolean;
+  service: boolean;
+  cameraIntervalS: number;
+  autoSyncPeriodS: number;
+  sleepDuringNight: boolean;
+  daytimeStartsAtH: number;
+  daytimeEndsAtH: number;
+  utcOffsetMinutes: number;
+  lastSeenAt: string | null;
+  firmwareVersion: string | null;
+  ownerTeamId: number | null;
+  ownerTeamName: string | null;
+}
+
+export interface TrendsImageBucket {
+  deviceId: number;
+  start: string;
+  count: number;
+  // How many of them have an arrival time (rows from before 2026-12 don't).
+  receivedCount: number;
+  medianDelayS: number | null;
+  maxDelayS: number | null;
+}
+
+export interface TrendsTelemetryBucket {
+  deviceId: number;
+  start: string;
+  count: number;
+  batteryPercentMin: number | null;
+  batteryPercentAvg: number | null;
+  batteryPercentMax: number | null;
+  // ESP32s report voltage only; the percentage is worked out from it.
+  batteryPercentFromVoltage: boolean;
+  voltageMinMv: number | null;
+  voltageAvgMv: number | null;
+  voltageMaxMv: number | null;
+  maxPendingImages: number | null;
+  maxPendingTelemetry: number | null;
+  receivedCount: number;
+  medianDelayS: number | null;
+  maxDelayS: number | null;
+  temperatureMinC: number | null;
+  temperatureMaxC: number | null;
+}
+
+export interface TrendsDelaySummary {
+  kind: 'image' | 'telemetry';
+  deviceId: number;
+  count: number;
+  medianS: number | null;
+  p95S: number | null;
+  maxS: number | null;
+}
+
+// end null: nothing since start, up to the end of the range.
+export interface TrendsGap {
+  deviceId: number;
+  start: string;
+  end: string | null;
+}
+
+export interface Trends {
+  from: string;
+  to: string;
+  bucket: 'hour' | 'day';
+  timeZone: string;
+  minGapMinutes: number;
+  devices: TrendsDevice[];
+  imageBuckets: TrendsImageBucket[];
+  telemetryBuckets: TrendsTelemetryBucket[];
+  delays: TrendsDelaySummary[];
+  // No image or telemetry arrived (by arrival time).
+  uploadGaps: TrendsGap[];
+  // No telemetry recorded (by the camera's own timestamps).
+  recordingGaps: TrendsGap[];
+}

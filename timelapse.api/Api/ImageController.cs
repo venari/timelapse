@@ -57,6 +57,7 @@ namespace timelapse.api{
             Image image = new Image(){
                 DeviceId = device.Id,
                 Timestamp = model.Timestamp.HasValue?model.Timestamp.Value:DateTime.Now.ToUniversalTime(),
+                ReceivedAt = DateTime.UtcNow,
                 // file = model.file
             };
 
