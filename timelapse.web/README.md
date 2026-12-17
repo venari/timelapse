@@ -57,7 +57,12 @@ The app will be available at `http://localhost:5173`
 npm run build
 ```
 
-The built files will be in the `dist` directory.
+This builds into `../timelapse.api/wwwroot/dist`, which the API serves (see `vite.config.ts`). That
+folder isn't committed: the deploy workflow builds it from the same commit as the API. To see the UI from
+a local `dotnet run` of the API, run `npm run build` first.
+
+The page footer shows the commit of the web app and of the API (`src/lib/version.ts`); after a deploy,
+a tab still running the older web app offers to reload.
 
 ### Preview Production Build
 

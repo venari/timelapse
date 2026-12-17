@@ -32,6 +32,7 @@ import type {
   PrivacyMask,
   Trends,
 } from '@/types';
+import { noteApiVersion } from '@/lib/version';
 
 // Server error message from a failed call ({ error: "..." } bodies), else the axios message.
 export function errorMessage(error: unknown, fallback = 'Something went wrong'): string {
@@ -68,8 +69,12 @@ const apiClient = axios.create({
 // except calls to Auth itself, where a 401 is an expected "not logged in" result
 // (e.g. the Me check on load), not something that should force a navigation.
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    noteApiVersion(response.headers['x-app-version']);
+    return response;
+  },
   (error) => {
+    noteApiVersion(error.response?.headers?.['x-app-version']);
     const isAuthCall = error.config?.url?.startsWith('/api/Auth/');
     if (error.response?.status === 401 && !isAuthCall) {
       const returnUrl = encodeURIComponent(window.location.pathname + window.location.search);
