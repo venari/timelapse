@@ -1,3 +1,4 @@
+import { WEB_COMMIT } from '@/lib/version';
 import axios from 'axios';
 import {
   createReactRouterV7Options,
@@ -34,7 +35,7 @@ export async function startFaro(): Promise<void> {
 
     initializeFaro({
       url: data.faroUrl,
-      app: { name: 'timelapse-web', environment: data.environment },
+      app: { name: 'timelapse-web', environment: data.environment, version: WEB_COMMIT },
       sessionTracking: { samplingRate: 1, persistent: true },
       instrumentations: [
         ...getWebInstrumentations(),

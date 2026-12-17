@@ -21,6 +21,21 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      # The web app is built here, into timelapse.api/wwwroot/dist, which dotnet publish then
+      # packages with the API - so both always come from this commit. (dist isn't committed.)
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: timelapse.web/package-lock.json
+
+      - name: Build web app
+        working-directory: timelapse.web
+        run: |
+          npm ci
+          npm run build
+
       - name: Build with dotnet
         run: dotnet build timelapse.api --configuration Release
 

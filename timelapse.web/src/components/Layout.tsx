@@ -6,6 +6,7 @@ import { Camera, Menu, X } from 'lucide-react';
 import { api } from '@/api/client';
 import { Button } from '@/components/ui/button';
 import { setFaroUser } from '@/lib/faro';
+import { StaleVersionBanner, VersionFooter } from '@/components/VersionFooter';
 
 export function Layout() {
   const queryClient = useQueryClient();
@@ -103,10 +104,12 @@ export function Layout() {
           )}
         </div>
       </nav>
+      <StaleVersionBanner />
 
       <Suspense fallback={<PageLoading />}>
         <Outlet />
       </Suspense>
+      <VersionFooter />
     </div>
   );
 }

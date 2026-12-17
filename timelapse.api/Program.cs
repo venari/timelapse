@@ -159,7 +159,9 @@ builder.Services.AddCors(options =>
             policy.WithOrigins("http://localhost:5173", "http://localhost:3000") // Vite default port is 5173
                   .AllowAnyHeader()
                   .AllowAnyMethod()
-                  .AllowCredentials();
+                  .AllowCredentials()
+                  // Read by the web app's version footer (dev, where the API is another origin).
+                  .WithExposedHeaders("X-App-Version");
         });
 });
 
@@ -211,21 +213,32 @@ app.Use(async (ctx, next) =>
     using (Serilog.Context.LogContext.PushProperty("UserName", ctx.User.Identity?.Name ?? "anonymous"))
         await next(ctx);
 });
-app.UseAuthorization();
-
-// The React app (timelapse.web) is the whole UI.
-app.MapGet("/", () => Results.Redirect("/dashboard"));
-
-// 200 "Healthy" once the database answers, else 503 "Unhealthy" - see DatabaseHealthCheck.
-// X-App-Version is the git commit this build came from (the deploy workflow publishes with
-// SourceRevisionId), so the workflow can wait for the version it just deployed rather than
-// taking the old one - which keeps answering for a minute or two - as success.
+// The git commit this build came from (the deploy workflow publishes with SourceRevisionId; a
+// local build gets it from the SDK). Sent as X-App-Version: on /healthz, so the workflow can wait
+// for the version it just deployed rather than taking the old one - which keeps answering for a
+// minute or two - as success; and on signed-in users' responses, for the web app's version footer
+// (see timelapse.web lib/version.ts). Not on the boards' (anonymous) ones: bytes cost on cellular.
 var appVersion = typeof(Program).Assembly
     .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
     .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
     .FirstOrDefault()?.InformationalVersion is string informational && informational.Contains('+')
         ? informational[(informational.IndexOf('+') + 1)..]
         : "unknown";
+app.Use(async (ctx, next) =>
+{
+    ctx.Response.OnStarting(() =>
+    {
+        if (ctx.User.Identity?.IsAuthenticated == true) ctx.Response.Headers["X-App-Version"] = appVersion;
+        return Task.CompletedTask;
+    });
+    await next(ctx);
+});
+app.UseAuthorization();
+
+// The React app (timelapse.web) is the whole UI.
+app.MapGet("/", () => Results.Redirect("/dashboard"));
+
+// 200 "Healthy" once the database answers, else 503 "Unhealthy" - see DatabaseHealthCheck.
 app.MapHealthChecks("/healthz", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
 {
     ResponseWriter = async (http, report) =>
@@ -258,6 +271,7 @@ app.MapFallbackToFile("/dashboard/{*path}", "dist/index.html");
 app.MapFallbackToFile("/device/{*path}", "dist/index.html");
 app.MapFallbackToFile("/site/{*path}", "dist/index.html");
 app.MapFallbackToFile("/cameras", "dist/index.html");
+app.MapFallbackToFile("/cameras/{*path}", "dist/index.html");
 app.MapFallbackToFile("/teams", "dist/index.html");
 app.MapFallbackToFile("/team/{*path}", "dist/index.html");
 app.MapFallbackToFile("/invite/{*path}", "dist/index.html");
