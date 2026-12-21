@@ -144,6 +144,16 @@ builder.Services.AddHealthChecks()
 builder.Services.AddSingleton<timelapse.api.Services.EventNotificationQueue>();
 builder.Services.AddScoped<timelapse.api.Services.EventNotificationService>();
 builder.Services.AddHostedService<timelapse.api.Services.EventNotificationWorker>();
+// External imagery feeds: photos fetched from elsewhere on a schedule (see ExternalFeed). To add
+// a kind of source, implement IImagerySource and register it here - see ImagerySource.cs.
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.SafeHttp>();
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.IImagerySource, timelapse.api.ExternalImagery.HttpImagerySource>();
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.ImagerySourceRegistry>();
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.FeedSecretProtector>();
+// Reads dates and times burnt into feed photos (in-process OCR; loads its model on first use).
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.OverlayTextReader>();
+builder.Services.AddScoped<timelapse.api.ExternalImagery.ExternalFeedPoller>();
+builder.Services.AddHostedService<timelapse.api.ExternalImagery.ExternalFeedWorker>();
 
 builder.Services.AddTransient<IEmailSender, EmailSender>();
 builder.Services.Configure<AuthMessageSenderOptions>(builder.Configuration);

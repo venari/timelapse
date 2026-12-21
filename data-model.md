@@ -18,6 +18,7 @@ erDiagram
     viewpoints |o--o{ events : "where it happened"
 
     devices ||--o{ telemetry : "reports"
+    devices ||--o| external_feeds : "fetched from (feed cameras only)"
     devices ||--o{ images : "captures"
     devices ||--o{ recorded_locations : "GPS fixes"
     devices ||--o{ device_location : "legacy installed position"
@@ -120,6 +121,23 @@ erDiagram
         int auto_sync_period_s "default 300"
         bool reset_setup_ap_attempts
         string api_url
+    }
+    external_feeds {
+        int id PK
+        int device_id FK "unique, CASCADE - the feed's camera"
+        string source_type "IImagerySource type, e.g. http"
+        jsonb settings "source's non-secret fields"
+        string secrets "source's secret fields, Data Protection encrypted"
+        string state "source's cursor (ETag, hash...)"
+        int poll_interval_s
+        bool enabled
+        datetime next_poll_at "schedule + worker claim; index (enabled, next_poll_at)"
+        datetime last_poll_at "nullable"
+        datetime last_success_at "nullable"
+        datetime last_image_at "nullable"
+        string last_error "nullable"
+        int consecutive_failures
+        datetime created_at
     }
     unregistered_devices {
         int id PK

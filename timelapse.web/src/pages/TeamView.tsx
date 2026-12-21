@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label';
 import { Loader2, Mail, Pencil, RefreshCw, UserMinus, X } from 'lucide-react';
 import { selectClass } from '@/lib/siteUi';
 import { DeviceClaimCard } from '@/components/DeviceClaimCard';
+import { ExternalFeedsCard } from '@/components/ExternalFeedsCard';
 import { ROLE_DESCRIPTIONS, ROLES_LOW_TO_HIGH } from '@/lib/teamRoles';
 import type { TeamDetail, TeamRole } from '@/types';
 
@@ -52,6 +53,7 @@ export function TeamView() {
           description="A new camera, or one this team already owns, joins the team in maintenance. To put it straight onto a site, get the code from that site's page instead."
         />
       )}
+      <ExternalFeedsCard teamId={team.id} canAdd={team.canAddCameras} />
       {team.canManageMembers && <InviteForm team={team} />}
       <Members team={team} />
       {team.canManageMembers && team.invites.length > 0 && <Invites team={team} />}

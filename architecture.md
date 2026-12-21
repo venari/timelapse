@@ -73,6 +73,7 @@ flowchart LR
     app1 -->|"EF Core / Npgsql"| pg1
     app1 -->|"block blobs: images<br/>append blobs: device logs"| sa1
     app1 -->|"SendgridAPIKey"| sendgrid
+    app1 -->|"external imagery feeds<br/>HTTP GET on a schedule"| extimg["External image sources<br/>webcams, IP camera snapshots"]
     app2 --> pg2
     app2 --> sa2
 
@@ -117,6 +118,7 @@ flowchart TB
 
   Each stack has its own App Service, PostgreSQL server and storage account. The two share only the GitHub repo.
 - **One process hosts everything.** The React dashboard is built into `timelapse.api/wwwroot/dist`, and that build is committed. So CI only runs `dotnet publish`: a frontend change has to be rebuilt and committed before it ships.
+- **External imagery feeds.** The API also fetches photos itself. `ExternalFeedWorker`, a hosted service in the same process, polls each `external_feeds` row on its own interval through an `IImagerySource` (only `http` so far; see `timelapse.api/ExternalImagery/ImagerySource.cs` for adding more). Photos land as ordinary images on the feed's own device row, with privacy masks applied. Outbound connections to private, loopback and link-local addresses are refused (`SafeHttp`). Every request identifies itself with a User-Agent, plus contact details and a `From` header when they are set (`ExternalImagery:UserAgentProduct`, `ContactUrl` and `ContactEmail` in appsettings.json). A feed can also take each photo's time from the date and time burnt into the photo: in-process OCR using PaddleOCR's recognition model through ONNX Runtime (`ExternalImagery/OverlayTime.cs`, model in `ExternalImagery/Ocr/`). Feed credentials are encrypted with ASP.NET Data Protection, whose keys App Service keeps in `/home`. F1 has no Always On, so polling stops while the app is unloaded; the `/healthz` ping keeps it loaded.
 - **CI/CD:** pushing to `development` makes GitHub Actions deploy to `timelapse-dev` with a publish profile secret. `enviroeyes-dev` instead uses App Service's own git integration, synced by hand. EF migrations aren't run by CI. They're applied by hand with `azure-helpers/database-update-{dev,prod}.sh`.
 - **Secrets** are App Service app settings and connection strings: `STORAGE_CONNECTION_STRING`, `SendgridAPIKey`, `LINZApiKey`, `ThirdParty_ApiKey`, `ApiKey`, `DefaultConnection`. Locally they live in `dotnet user-secrets` and `azure-helpers/database-connection-strings.secret.sh`. Key Vault and VNet integration appear in the script but are commented out.
 - **Database networking:** public access with two firewall rules. `AccessFromAzure` is `0.0.0.0`, which allows any Azure service. `AccessFromHome` is the IP of whoever last ran the script.

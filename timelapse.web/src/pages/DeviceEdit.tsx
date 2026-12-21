@@ -223,6 +223,8 @@ export function DeviceEdit() {
     !!device?.targetFirmwareId && !firmwareChoices.some((f) => f.id === device.targetFirmwareId);
   const formatUtc = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '');
 
+  const isFeed = device?.externalFeedId != null;
+
   if (deviceLoading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
@@ -304,6 +306,8 @@ export function DeviceEdit() {
           </CardContent>
         </Card>
 
+        {/* Board settings - they don't apply to an external feed, whose photos the server fetches. */}
+        {!isFeed && (<>
         <Card>
           <CardHeader>
             <CardTitle>Camera Configuration</CardTitle>
@@ -563,6 +567,7 @@ export function DeviceEdit() {
             </div>
           </CardContent>
         </Card>
+        </>)}
 
         <Card>
           <CardHeader>

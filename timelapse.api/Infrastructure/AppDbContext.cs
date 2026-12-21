@@ -42,6 +42,7 @@ namespace timelapse.infrastructure
         public DbSet<DeviceClaim> DeviceClaims { get; set; }
         public DbSet<RecordedLocation> RecordedLocations { get; set; }
         public DbSet<Firmware> Firmware { get; set; }
+        public DbSet<ExternalFeed> ExternalFeeds { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -224,6 +225,20 @@ namespace timelapse.infrastructure
             // DevicesController's "last N days" listing.
             modelBuilder.Entity<RecordedLocation>()
                 .HasIndex(e => new { e.DeviceId, e.Timestamp });
+
+            // External imagery feeds (see ExternalFeed): one per backing device, gone with it. No
+            // navigation back from Device: with one, EFCore.NamingConventions trips over the
+            // one-to-one while the model is built ("The object has been removed from the model").
+            modelBuilder.Entity<ExternalFeed>().ToTable("external_feeds");
+            modelBuilder.Entity<ExternalFeed>()
+                .HasOne(f => f.Device).WithOne()
+                .HasForeignKey<ExternalFeed>(f => f.DeviceId)
+                .OnDelete(DeleteBehavior.Cascade);
+            modelBuilder.Entity<ExternalFeed>().Property(f => f.Settings).HasColumnType("jsonb");
+            modelBuilder.Entity<ExternalFeed>().Property(f => f.SourceType).HasMaxLength(64);
+            // The worker's "what's due" query.
+            modelBuilder.Entity<ExternalFeed>()
+                .HasIndex(f => new { f.Enabled, f.NextPollAt });
 
             // modelBuilder.Entity<Event>()
             //     .HasOne(e => e.EventType);

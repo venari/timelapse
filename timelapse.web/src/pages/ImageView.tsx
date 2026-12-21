@@ -51,7 +51,8 @@ export function ImageView() {
           <PlacementLine device={device} />
           <DeviceNav device={device} />
         </div>
-        {device.canManage && !device.retired && (
+        {/* A feed has no board to ask for a photo or a setup hotspot - see its feed page. */}
+        {device.canManage && !device.retired && device.externalFeedId == null && (
           <div className="flex flex-col items-end gap-2">
             <AdhocCaptureButton
               deviceId={device.id}
@@ -63,9 +64,11 @@ export function ImageView() {
         )}
       </div>
 
-      <div className="mb-6">
-        <TelemetryPreview device={device} />
-      </div>
+      {device.externalFeedId == null && (
+        <div className="mb-6">
+          <TelemetryPreview device={device} />
+        </div>
+      )}
 
       <ImagePlayer
         source={{ kind: 'device', id: device.id }}

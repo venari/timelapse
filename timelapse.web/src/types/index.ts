@@ -71,6 +71,9 @@ export interface Device {
   lastAssignment?: Placement | null;
   // Whether the user can change this camera (owner-team Admin or Venari staff).
   canManage?: boolean;
+  // Set when this "camera" is an external imagery feed (photos fetched by the server, not
+  // uploaded by a board) - see ExternalFeed. Board-only settings don't apply to it.
+  externalFeedId?: number | null;
 }
 
 export interface Placement {
@@ -564,4 +567,102 @@ export interface Trends {
   uploadGaps: TrendsGap[];
   // No telemetry recorded (by the camera's own timestamps).
   recordingGaps: TrendsGap[];
+}
+
+// External imagery feeds - see ExternalFeedsController and ExternalImagery/ImagerySource.cs. Each
+// kind of source describes its own form fields, so the feed form is built from these.
+// Region: an area of the photo, "x,y,w,h" as fractions - drawn on a sample photo.
+export type SourceFieldType = 'Text' | 'Url' | 'Password' | 'Number' | 'Select' | 'TextArea' | 'Region';
+
+export interface SourceField {
+  key: string;
+  label: string;
+  type: SourceFieldType;
+  required: boolean;
+  // Stored encrypted and never sent back: the form only learns whether one is set.
+  secret: boolean;
+  help?: string | null;
+  default?: string | null;
+  placeholder?: string | null;
+  options?: { value: string; label: string }[] | null;
+  // Only shown (and only required) while another field has one of these values.
+  showWhen?: { field: string; values: string[] } | null;
+  // Which part of the form it's in; null = the source's connection settings.
+  section?: string | null;
+}
+
+export interface SourceDescriptor {
+  type: string;
+  name: string;
+  description: string;
+  fields: SourceField[];
+  minPollIntervalS: number;
+}
+
+export interface ExternalFeed {
+  id: number;
+  deviceId: number;
+  name: string;
+  teamId: number | null;
+  teamName: string | null;
+  sourceType: string;
+  sourceName: string;
+  // Non-secret fields (only for those who can manage the feed).
+  settings: Record<string, string>;
+  // Which secret fields have a value stored.
+  secretsSet: string[];
+  pollIntervalS: number;
+  enabled: boolean;
+  retired: boolean;
+  nextPollAt: string;
+  lastPollAt: string | null;
+  lastSuccessAt: string | null;
+  lastImageAt: string | null;
+  lastError: string | null;
+  // How the last photo's time was decided, for feeds reading it from the photo.
+  lastImageTimeNote: string | null;
+  // A suggested clock correction, when recent photos' times look an hour out.
+  clockSuggestion: string | null;
+  consecutiveFailures: number;
+  // The latest photo - a sample for drawing areas on.
+  latestImageId: number | null;
+  createdAt: string;
+  canManage: boolean;
+}
+
+export interface ExternalFeedRequest {
+  teamId?: number;
+  name: string;
+  sourceType: string;
+  settings: Record<string, string>;
+  // Blank or missing = keep the stored value.
+  secrets: Record<string, string>;
+  clearSecrets?: string[];
+  pollIntervalS: number;
+  enabled: boolean;
+}
+
+export interface ExternalFeedTestResult {
+  ok: boolean;
+  error?: string;
+  imageCount?: number;
+  bytes?: number;
+  width?: number;
+  height?: number;
+  capturedAt?: string | null;
+  note?: string | null;
+  elapsedMs?: number;
+  // A small JPEG data: URL of what came back.
+  preview?: string | null;
+  // The time the photo would be stored with. source: overlay (read from the photo), source (the
+  // source said, e.g. Last-Modified) or fetched.
+  time?: {
+    source: 'overlay' | 'source' | 'fetched';
+    utc: string;
+    fromImage: boolean;
+    textRead: string | null;
+    localTime: string | null;
+    note: string | null;
+    clockSuggestion: string | null;
+  };
 }

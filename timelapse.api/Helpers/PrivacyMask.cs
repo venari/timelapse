@@ -247,7 +247,7 @@ namespace timelapse.api.Helpers
         }
 
         // Maps the stored pixels (w x h) to how the EXIF orientation says they're displayed.
-        private static SKMatrix OrientationMatrix(SKEncodedOrigin origin, int w, int h) => origin switch
+        internal static SKMatrix OrientationMatrix(SKEncodedOrigin origin, int w, int h) => origin switch
         {
             SKEncodedOrigin.TopRight => new SKMatrix(-1, 0, w, 0, 1, 0, 0, 0, 1),
             SKEncodedOrigin.BottomRight => new SKMatrix(-1, 0, w, 0, -1, h, 0, 0, 1),

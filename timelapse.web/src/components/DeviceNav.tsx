@@ -1,6 +1,6 @@
 import { Link, NavLink } from 'react-router-dom';
 import { formatDistanceToNow } from 'date-fns';
-import { Battery, HardDrive, Image as ImageIcon, LineChart, Pencil, ScrollText, Thermometer } from 'lucide-react';
+import { Battery, HardDrive, Image as ImageIcon, LineChart, Pencil, Rss, ScrollText, Thermometer } from 'lucide-react';
 import { ImageThumb } from '@/components/ImageThumb';
 import { batteryColor } from '@/lib/siteUi';
 import type { Device } from '@/types';
@@ -8,10 +8,16 @@ import type { Device } from '@/types';
 // Links between a camera's own pages - photos, telemetry, logs and (for its owner team's admins)
 // settings - shown under the page title on each, so none is a dead end.
 export function DeviceNav({ device }: { device: Device }) {
+  // An external feed has no board, so no telemetry or logs - its feed page instead.
+  const isFeed = device.externalFeedId != null;
   const items = [
     { to: `/device/${device.id}`, label: 'Photos', icon: ImageIcon },
-    { to: `/telemetry/${device.id}`, label: 'Telemetry', icon: LineChart },
-    { to: `/logs/${device.id}`, label: 'Logs', icon: ScrollText },
+    ...(isFeed
+      ? [{ to: `/team/${device.ownerTeamId}/feeds/${device.externalFeedId}`, label: 'Feed', icon: Rss }]
+      : [
+          { to: `/telemetry/${device.id}`, label: 'Telemetry', icon: LineChart },
+          { to: `/logs/${device.id}`, label: 'Logs', icon: ScrollText },
+        ]),
     ...(device.canManage ? [{ to: `/device/${device.id}/edit`, label: 'Edit camera', icon: Pencil }] : []),
   ];
   return (
