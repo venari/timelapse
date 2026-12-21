@@ -6253,7 +6253,21 @@ void runWakeCycle()
 
     // SYNC_EARLY_TOLERANCE_S: the sleep is sized to autoSyncPeriodS (see computeSleepSeconds()), so
     // a wake landing a second or two short of it must still count as due.
-    bool needsSync = (lastSyncTime == 0) || (now < lastSyncTime) || (now - lastSyncTime + SYNC_EARLY_TOLERANCE_S >= (time_t)deviceConfig.autoSyncPeriodS)
+    bool syncPeriodDue = (lastSyncTime == 0) || (now < lastSyncTime) || (now - lastSyncTime + SYNC_EARLY_TOLERANCE_S >= (time_t)deviceConfig.autoSyncPeriodS);
+
+    // Pulled forward onto a photo wake: the capture and sync schedules run separately, so with both
+    // at 15 min a photo could sit on the card for up to 15 min until the next sync came due
+    // (2026-12-21: 08:30:34 photo, 08:40:56 sync). If the sync would come due before the next
+    // photo, do it now with this photo instead. A sync is never later than autoSyncPeriodS, only
+    // earlier by up to one photo interval, and the newest photo goes up in the wake that takes it.
+    // A sync due exactly at the next photo waits for it (the >), so a sync period that is a multiple
+    // of the photo interval keeps its rate. Predicted from the clock before this wake's sync; the
+    // capture decision further down is made again after it.
+    bool syncPulledToCapture = !syncPeriodDue && deviceConfig.autoSyncPeriodS > 0 && captureDueNow()
+                               && now - lastSyncTime + (time_t)effectiveCaptureIntervalS()
+                                    > (time_t)deviceConfig.autoSyncPeriodS + SYNC_EARLY_TOLERANCE_S;
+
+    bool needsSync = syncPeriodDue || syncPulledToCapture
                       || readForceSyncFlag() || deviceConfig.supportMode || nightCheckin
                       || g_otaTrial    // a trial firmware has to reach the API this wake to be kept
                       || adhocRequestPending != 0;   // picked up by an earlier wake - see adhocRequestPending
@@ -6274,7 +6288,9 @@ void runWakeCycle()
     // Either uplink can be switched off from the setup AP page (see DeviceConfig::wifiEnabled).
     bool didConnectWiFi = false;
     if (needsSync || needsConfigCheck) {
-        const char *why = needsSync ? "Sync due" : "Config check due";
+        const char *why = !needsSync ? "Config check due"
+                          : (syncPulledToCapture && !syncPeriodDue) ? "Sync due (brought forward to go with this photo)"
+                          : "Sync due";
         bool wifiFailed = true;
         if (!deviceConfig.wifiEnabled) {
             logf("%s - WiFi disabled in setup, skipping it", why);
