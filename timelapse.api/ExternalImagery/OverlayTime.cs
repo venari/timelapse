@@ -139,7 +139,9 @@ namespace timelapse.api.ExternalImagery
                 if (utc > fetchedAtUtc + MaxFuture || utc < fetchedAtUtc - MaxAge)
                 {
                     rejectedOffset ??= utc - fetchedAtUtc;
-                    rejected ??= $"Read \"{line}\" as {local:yyyy-MM-dd HH:mm:ss}, but that's {Describe(utc - fetchedAtUtc)} the fetch time, so it looks like a misread; used the fetch time.";
+                    rejected ??= utc < fetchedAtUtc - MaxAge
+                        ? $"Read \"{line}\" as {local:yyyy-MM-dd HH:mm:ss}, but that's {Describe(utc - fetchedAtUtc)} the fetch time - either the source hasn't updated its image since then, or the camera's clock is wrong. Used the fetch time."
+                        : $"Read \"{line}\" as {local:yyyy-MM-dd HH:mm:ss}, but that's {Describe(utc - fetchedAtUtc)} the fetch time, so it looks like a misread; used the fetch time.";
                     continue;
                 }
                 return new OverlayTimeResult(utc, $"Read \"{line}\" from the photo{correction}.", line, local, utc - fetchedAtUtc);
@@ -232,12 +234,15 @@ namespace timelapse.api.ExternalImagery
 
         private static readonly Regex YearFirst = new(@"(?<!\d)(?<y>\d{4})\s*[-/.]\s*(?<m>\d{1,2})\s*[-/.]\s*(?<d>\d{1,2})(?!\d)", Opts, Timeout);
         private static readonly Regex Numeric = new(@"(?<!\d)(?<a>\d{1,2})\s*[-/.]\s*(?<b>\d{1,2})\s*[-/.]\s*(?<c>\d{4}|\d{2})(?!\d)", Opts, Timeout);
-        private static readonly Regex DayMonthName = new($@"(?<!\d)(?<d>\d{{1,2}})(?:st|nd|rd|th)?[\s\-/.,]*(?<m>{Months})[a-z]*\.?[\s\-/.,]*(?<y>\d{{4}}|\d{{2}})(?!\d)", Opts, Timeout);
-        private static readonly Regex MonthNameDay = new($@"(?<![a-z])(?<m>{Months})[a-z]*\.?[\s\-/.,]*(?<d>\d{{1,2}})(?:st|nd|rd|th)?[\s,]+(?<y>\d{{4}})(?!\d)", Opts, Timeout);
-        private static readonly Regex YearMonthName = new($@"(?<!\d)(?<y>\d{{4}})[\s\-/.,]*(?<m>{Months})[a-z]*\.?[\s\-/.,]*(?<d>\d{{1,2}})(?!\d)", Opts, Timeout);
+        // OCR sometimes drops spaces, so a date's last number can run straight into the time
+        // ("2026Apr3012:40") - allowed only where what follows is an hour:minute.
+        private const string EndOrTime = @"(?:(?!\d)|(?=\d{1,2}\s*[:.]\s*\d{2}))";
+        private static readonly Regex DayMonthName = new($@"(?<!\d)(?<d>\d{{1,2}})(?:st|nd|rd|th)?[\s\-/.,]*(?<m>{Months})[a-z]*\.?[\s\-/.,]*(?<y>\d{{4}}|\d{{2}}){EndOrTime}", Opts, Timeout);
+        private static readonly Regex MonthNameDay = new($@"(?<![a-z])(?<m>{Months})[a-z]*\.?[\s\-/.,]*(?<d>\d{{1,2}})(?:st|nd|rd|th)?[\s,]+(?<y>\d{{4}}){EndOrTime}", Opts, Timeout);
+        private static readonly Regex YearMonthName = new($@"(?<!\d)(?<y>\d{{4}})[\s\-/.,]*(?<m>{Months})[a-z]*\.?[\s\-/.,]*(?<d>\d{{1,2}}){EndOrTime}", Opts, Timeout);
         private static readonly Regex Time = new(
             @"(?<!\d)(?<h>\d{1,2})\s*[:.h]\s*(?<mi>\d{2})(?:\s*[:.]\s*(?<s>\d{2}))?(?:[.,]\d{1,6})?(?<!\.)" +
-            @"(?:\s*(?<ap>a\.?\s?m\.?|p\.?\s?m\.?)(?![a-z]))?" +
+            @"(?:\s*(?<ap>a\.?\s?m\.?|p\.?\s?m\.?)(?!(?-i:[a-z])))?" +
             @"(?:\s*(?<z>Z(?![a-z])|[+\-]\d{2}:?\d{2}))?",
             Opts, Timeout);
 
