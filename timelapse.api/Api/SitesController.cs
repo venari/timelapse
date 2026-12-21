@@ -333,6 +333,9 @@ namespace timelapse.api{
             if(!CanRequestPhoto(viewpoint.Site.TeamId, device.OwnerTeamId)){
                 return StatusCode(StatusCodes.Status403Forbidden);
             }
+            if(_db.ExternalFeeds.Any(f => f.DeviceId == device.Id)){
+                return Conflict(new { error = "This viewpoint's camera is an external feed - it can't be asked for a photo." });
+            }
             var via = $"viewpoint {viewpointId}";
             if(request){
                 var previous = device.AdhocCaptureRequestedAt;
@@ -380,7 +383,8 @@ namespace timelapse.api{
                 .Where(a => viewpointIds.Contains(a.ViewpointId) && a.StartTime <= now && (a.EndTime == null || a.EndTime > now))
                 .Select(a => new { a.Id, a.ViewpointId, a.DeviceId, a.Device.Name, a.StartTime, a.Device.LastSeenAt, a.Device.WideAngle,
                     a.Device.OwnerTeamId, SiteTeamId = a.Viewpoint.Site.TeamId,
-                    a.Device.AdhocCaptureRequestedAt, a.Device.AdhocCaptureDeliveredAt })
+                    a.Device.AdhocCaptureRequestedAt, a.Device.AdhocCaptureDeliveredAt,
+                    IsFeed = _db.ExternalFeeds.Any(f => f.DeviceId == a.DeviceId) })
                 .ToList();
 
             var deviceIds = current.Select(c => c.DeviceId).ToList();
@@ -394,7 +398,8 @@ namespace timelapse.api{
                     battery = VoltageToPercentageHelper.VoltageToPercentage(t.BatteryVoltage.Value / 1000.0);
                 }
                 return new CurrentCamera(c.Id, c.DeviceId, c.Name, c.StartTime, c.LastSeenAt, battery, t?.Timestamp, c.WideAngle,
-                    CanRequestPhoto(c.SiteTeamId, c.OwnerTeamId), c.AdhocCaptureRequestedAt, c.AdhocCaptureDeliveredAt);
+                    // An external feed has no board to take one.
+                    !c.IsFeed && CanRequestPhoto(c.SiteTeamId, c.OwnerTeamId), c.AdhocCaptureRequestedAt, c.AdhocCaptureDeliveredAt);
             });
         }
 

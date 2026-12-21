@@ -304,7 +304,7 @@ export function TelemetryGraph() {
           <div className="flex flex-wrap items-end gap-4">
             <LatestPhotoPreview device={device} />
             {/* Same rule as the camera's photos page: only its owner team's admins can ask. */}
-            {device.canManage && !device.retired && (
+            {device.canManage && !device.retired && device.externalFeedId == null && (
               <div className="flex flex-col items-end gap-2">
                 <AdhocCaptureButton
                   deviceId={device.id}

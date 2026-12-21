@@ -300,6 +300,9 @@ namespace timelapse.api{
         // Ad-hoc capture - see Device.AdhocCaptureRequestId. POST asks the board for one photo plus
         // a telemetry upload at its next config check (or sync); asking again while one is still
         // outstanding just replaces it. DELETE withdraws an outstanding request.
+        // An external feed's device (see ExternalFeed) is not a board - nothing would pick a request up.
+        private bool IsFeed(int deviceId) => _appDbContext.ExternalFeeds.Any(f => f.DeviceId == deviceId);
+
         [HttpPost("{id}/AdhocCapture")]
         public ActionResult<object> RequestAdhocCapture(int id){
             var device = _access.FindVisibleDevice(id);
@@ -308,6 +311,9 @@ namespace timelapse.api{
             }
             if(!_access.CanManageDevice(device)){
                 return new StatusCodeResult(StatusCodes.Status403Forbidden);
+            }
+            if(IsFeed(id)){
+                return new ConflictObjectResult(new { error = "An external feed has no camera to ask for a photo - use Poll now on its feed page." });
             }
             var previous = device.AdhocCaptureRequestedAt;
             device.AdhocCaptureRequestId++;
@@ -397,6 +403,9 @@ namespace timelapse.api{
             }
             if(!_access.CanManageDevice(device)){
                 return new StatusCodeResult(StatusCodes.Status403Forbidden);
+            }
+            if(IsFeed(id)){
+                return new ConflictObjectResult(new { error = "An external feed has no camera to open a setup hotspot." });
             }
             device.SetupApRequestId++;
             device.SetupApRequestedAt = DateTime.UtcNow;

@@ -68,7 +68,7 @@ export function DeviceCard({ device }: DeviceCardProps) {
             <CardDescription>{device.serialNumber}</CardDescription>
             <LastSeen lastSeenAt={device.lastSeenAt} />
             <PlacementLine device={device} />
-            {device.canManage && !device.retired && (
+            {device.canManage && !device.retired && device.externalFeedId == null && (
               <div className="mt-2 flex flex-col items-start gap-2">
                 <AdhocCaptureButton
                   deviceId={device.id}
