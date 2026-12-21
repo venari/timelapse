@@ -895,6 +895,95 @@ namespace timelapse.api.Migrations
                     b.ToTable("event_types", (string)null);
                 });
 
+            modelBuilder.Entity("timelapse.core.models.ExternalFeed", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("ConsecutiveFailures")
+                        .HasColumnType("integer")
+                        .HasColumnName("consecutive_failures");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("DeviceId")
+                        .HasColumnType("integer")
+                        .HasColumnName("device_id");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("text")
+                        .HasColumnName("last_error");
+
+                    b.Property<DateTime?>("LastImageAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_image_at");
+
+                    b.Property<string>("LastImageTimeNote")
+                        .HasColumnType("text")
+                        .HasColumnName("last_image_time_note");
+
+                    b.Property<DateTime?>("LastPollAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_poll_at");
+
+                    b.Property<DateTime?>("LastSuccessAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_success_at");
+
+                    b.Property<DateTime>("NextPollAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_poll_at");
+
+                    b.Property<int>("PollIntervalS")
+                        .HasColumnType("integer")
+                        .HasColumnName("poll_interval_s");
+
+                    b.Property<string>("RecentClockOffsets")
+                        .HasColumnType("text")
+                        .HasColumnName("recent_clock_offsets");
+
+                    b.Property<string>("Secrets")
+                        .HasColumnType("text")
+                        .HasColumnName("secrets");
+
+                    b.Property<string>("Settings")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("settings");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("source_type");
+
+                    b.Property<string>("State")
+                        .HasColumnType("text")
+                        .HasColumnName("state");
+
+                    b.HasKey("Id")
+                        .HasName("pk_external_feeds");
+
+                    b.HasIndex("DeviceId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_external_feeds_device_id");
+
+                    b.HasIndex("Enabled", "NextPollAt")
+                        .HasDatabaseName("ix_external_feeds_enabled_next_poll_at");
+
+                    b.ToTable("external_feeds", (string)null);
+                });
+
             modelBuilder.Entity("timelapse.core.models.Firmware", b =>
                 {
                     b.Property<int>("Id")
@@ -1623,6 +1712,18 @@ namespace timelapse.api.Migrations
                     b.Navigation("Site");
 
                     b.Navigation("Team");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.ExternalFeed", b =>
+                {
+                    b.HasOne("timelapse.core.models.Device", "Device")
+                        .WithOne()
+                        .HasForeignKey("timelapse.core.models.ExternalFeed", "DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_external_feeds_devices_device_id");
+
+                    b.Navigation("Device");
                 });
 
             modelBuilder.Entity("timelapse.core.models.Image", b =>

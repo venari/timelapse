@@ -40,6 +40,10 @@ namespace timelapse.api{
                 .ToListAsync(cancellationToken);
             var deviceIds = devices.Select(d => d.Id).ToList();
             var placements = GetPlacements(deviceIds);
+            // Which of them are external feeds rather than boards (see ExternalFeed).
+            var feedIds = await _appDbContext.ExternalFeeds
+                .Where(f => deviceIds.Contains(f.DeviceId))
+                .ToDictionaryAsync(f => f.DeviceId, f => f.Id, cancellationToken);
 
             // Latest telemetry per device, from the last 7 days.
             var latestTelemetries = await LatestTelemetryHelper.ForDevicesAsync(_appDbContext, deviceIds,
@@ -87,6 +91,7 @@ namespace timelapse.api{
                 CurrentAssignment = placements.GetValueOrDefault(d.Id).Current,
                 LastAssignment = placements.GetValueOrDefault(d.Id).Last,
                 CanManage = _access.CanManageDevice(d),
+                ExternalFeedId = feedIds.TryGetValue(d.Id, out var feedId) ? feedId : (int?)null,
                 LatestTelemetry = latestTelemetries.ContainsKey(d.Id) ? latestTelemetries[d.Id] : null,
                 LatestImage = latestImages.ContainsKey(d.Id) ? latestImages[d.Id] : null
             }).ToList();
@@ -119,6 +124,7 @@ namespace timelapse.api{
             var placement = GetPlacements(new List<int> { id }).GetValueOrDefault(id);
             var ownerTeamName = device.OwnerTeamId == null ? null
                 : _appDbContext.Teams.Where(t => t.Id == device.OwnerTeamId).Select(t => t.Name).FirstOrDefault();
+            var externalFeedId = _appDbContext.ExternalFeeds.Where(f => f.DeviceId == id).Select(f => (int?)f.Id).FirstOrDefault();
             
             var result = new {
                 device.Id,
@@ -178,6 +184,7 @@ namespace timelapse.api{
                 CurrentAssignment = placement.Current,
                 LastAssignment = placement.Last,
                 CanManage = canManage,
+                ExternalFeedId = externalFeedId,
                 LatestTelemetry = latestTelemetry,
                 LatestImage = latestImage
             };

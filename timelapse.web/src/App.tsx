@@ -29,6 +29,7 @@ const ResetPassword = lazy(() => import('@/pages/ResetPassword').then((m) => ({ 
 const ConfirmEmail = lazy(() => import('@/pages/ConfirmEmail').then((m) => ({ default: m.ConfirmEmail })));
 const ConfirmEmailChange = lazy(() => import('@/pages/ConfirmEmail').then((m) => ({ default: m.ConfirmEmailChange })));
 const Account = lazy(() => import('@/pages/Account').then((m) => ({ default: m.Account })));
+const ExternalFeedEdit = lazy(() => import('@/pages/ExternalFeedEdit').then((m) => ({ default: m.ExternalFeedEdit })));
 const AcceptInvite = lazy(() => import('@/pages/AcceptInvite').then((m) => ({ default: m.AcceptInvite })));
 
 const queryClient = new QueryClient({
@@ -76,6 +77,7 @@ function App() {
             <Route path="/cameras/trends" element={<CameraTrends />} />
             <Route path="/teams" element={<Teams />} />
             <Route path="/team/:teamId" element={<TeamView />} />
+            <Route path="/team/:teamId/feeds/:feedId" element={<ExternalFeedEdit />} />
             <Route path="/device/:deviceId" element={<ImageView />} />
             <Route path="/device/:deviceId/edit" element={<DeviceEdit />} />
             <Route path="/image-view/:deviceId" element={<ImageView />} />

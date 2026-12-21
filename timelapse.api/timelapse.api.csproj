@@ -9,6 +9,7 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
     <PackageReference Include="Microsoft.VisualStudio.Web.CodeGeneration.Design" Version="8" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8">
@@ -31,4 +32,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>25efcb9c-92d7-40c5-943b-cb44582eac88</UserSecretsId>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- OCR model for reading timestamps burnt into feed images - see ExternalImagery/Ocr/README.md. -->
+    <None Include="ExternalImagery/Ocr/*.onnx;ExternalImagery/Ocr/*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

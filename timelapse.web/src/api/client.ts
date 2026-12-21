@@ -31,6 +31,10 @@ import type {
   MaskStyle,
   PrivacyMask,
   Trends,
+  SourceDescriptor,
+  ExternalFeed,
+  ExternalFeedRequest,
+  ExternalFeedTestResult,
 } from '@/types';
 import { noteApiVersion } from '@/lib/version';
 
@@ -546,6 +550,47 @@ export const api = {
 
   async cancelDeviceClaim(id: number): Promise<DeviceClaim> {
     const response = await apiClient.delete<DeviceClaim>(`/api/DeviceClaims/${id}`);
+    return response.data;
+  },
+
+  // External imagery feeds - see ExternalFeedsController.
+  async getFeedSources(): Promise<SourceDescriptor[]> {
+    const response = await apiClient.get<SourceDescriptor[]>('/api/ExternalFeeds/Sources');
+    return response.data;
+  },
+
+  async getExternalFeeds(teamId?: number): Promise<ExternalFeed[]> {
+    const response = await apiClient.get<ExternalFeed[]>(`/api/ExternalFeeds${teamId != null ? `?teamId=${teamId}` : ''}`);
+    return response.data;
+  },
+
+  async getExternalFeed(id: number): Promise<ExternalFeed> {
+    const response = await apiClient.get<ExternalFeed>(`/api/ExternalFeeds/${id}`);
+    return response.data;
+  },
+
+  async createExternalFeed(request: ExternalFeedRequest): Promise<ExternalFeed> {
+    const response = await apiClient.post<ExternalFeed>('/api/ExternalFeeds', request);
+    return response.data;
+  },
+
+  async updateExternalFeed(id: number, request: ExternalFeedRequest): Promise<ExternalFeed> {
+    const response = await apiClient.put<ExternalFeed>(`/api/ExternalFeeds/${id}`, request);
+    return response.data;
+  },
+
+  async deleteExternalFeed(id: number): Promise<void> {
+    await apiClient.delete(`/api/ExternalFeeds/${id}`);
+  },
+
+  async pollExternalFeedNow(id: number): Promise<ExternalFeed> {
+    const response = await apiClient.post<ExternalFeed>(`/api/ExternalFeeds/${id}/PollNow`);
+    return response.data;
+  },
+
+  // Fetches once with these settings without storing anything. feedId fills in stored secrets.
+  async testExternalFeed(request: ExternalFeedRequest & { feedId?: number }): Promise<ExternalFeedTestResult> {
+    const response = await apiClient.post<ExternalFeedTestResult>('/api/ExternalFeeds/Test', request);
     return response.data;
   },
 };

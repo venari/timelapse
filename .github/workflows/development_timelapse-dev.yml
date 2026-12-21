@@ -41,7 +41,9 @@ jobs:
 
       - name: dotnet publish
         # SourceRevisionId stamps the commit into the build; /healthz reports it as X-App-Version.
-        run: dotnet publish timelapse.api -c Release -o ${{env.DOTNET_ROOT}}/myapp -p:SourceRevisionId=${{ github.sha }}
+        # linux-x64 only (the App Service is Linux): without it the native libraries of SkiaSharp
+        # and ONNX Runtime come for every platform - about 860 MB against 145 MB, near F1's 1 GB.
+        run: dotnet publish timelapse.api -c Release -r linux-x64 --self-contained false -o ${{env.DOTNET_ROOT}}/myapp -p:SourceRevisionId=${{ github.sha }}
 
       # One zip, deployed as a whole: with WEBSITE_RUN_FROM_PACKAGE=1 set on the app, App Service
       # mounts it read-only and restarts once, instead of overwriting files under the running app.
