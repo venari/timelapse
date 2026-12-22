@@ -106,7 +106,7 @@ namespace timelapse.api.ExternalImagery
             // private address gets through whenever the private one comes first.
             if (!_allowPrivate && addresses.FirstOrDefault(a => !IsPublic(a)) is { } blocked)
             {
-                throw new ImagerySourceException($"{host} resolves to a private or reserved address ({blocked}), which feeds may not use.");
+                throw new ImagerySourceException($"{host} resolves to a private or reserved address ({blocked}), which the server is not allowed to connect to.");
             }
 
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };

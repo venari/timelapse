@@ -3,6 +3,7 @@
     <ProjectReference Include="..\timelapse.core\timelapse.core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="4.1.100.2" />
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="8" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="8">

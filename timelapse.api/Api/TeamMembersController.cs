@@ -122,6 +122,8 @@ namespace timelapse.api{
                 CanManageMembers = canManageMembers,
                 // Team admins (and staff) can make camera claim codes - see DeviceClaimsController.
                 CanAddCameras = _access.CanManageTeamContent(id) && !team.Archived,
+                // Choosing where photos are stored, with the credentials that takes (see StorageLocation).
+                CanManageStorage = _access.CanManageTeamContent(id),
                 AssignableRoles = AssignableRoles(id).Select(r => r.ToString()),
                 Members = members,
                 Invites = invites,

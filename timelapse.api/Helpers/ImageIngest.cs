@@ -1,6 +1,7 @@
 using SkiaSharp;
 using timelapse.core.models;
 using timelapse.infrastructure;
+using timelapse.api.Storage;
 
 namespace timelapse.api.Helpers
 {
@@ -11,9 +12,11 @@ namespace timelapse.api.Helpers
     {
         // Adds the Image to the context (the caller saves) and returns it - or returns null if the
         // photo needed masking but couldn't be decoded, in which case nothing was stored: an
-        // unmasked copy must never be kept. `content` is read once and not disposed.
-        public static Image? Store(AppDbContext db, StorageHelper storage, ILogger logger, Device device,
-            Stream content, string fileName, DateTime timestamp)
+        // unmasked copy must never be kept. `content` is read once and not disposed. Where it's
+        // stored is ImageStorage's choice (platform or the team's own storage); a failure to
+        // write to a team's storage throws StorageException.
+        public static async Task<Image?> StoreAsync(AppDbContext db, ImageStorage storage, ILogger logger, Device device,
+            Stream content, string fileName, DateTime timestamp, CancellationToken cancellationToken = default)
         {
             var image = new Image
             {
@@ -22,33 +25,27 @@ namespace timelapse.api.Helpers
                 ReceivedAt = DateTime.UtcNow,
             };
 
+            byte[] bytes;
+            using (var original = new MemoryStream())
+            {
+                await content.CopyToAsync(original, cancellationToken);
+                bytes = original.ToArray();
+            }
+
             var masks = PrivacyMask.ForUpload(db, device, image.Timestamp.ToUniversalTime());
-            Stream upload = content;
             if (masks.Count > 0)
             {
-                using var original = new MemoryStream();
-                content.CopyTo(original);
-                var masked = PrivacyMask.Apply(original.ToArray(), masks);
+                var masked = PrivacyMask.Apply(bytes, masks);
                 if (masked == null)
                 {
                     logger.LogWarning("Dropped image {FileName} from device {DeviceId}: it has a privacy mask but the photo couldn't be decoded ({Bytes} bytes)",
-                        fileName, device.Id, original.Length);
+                        fileName, device.Id, bytes.Length);
                     return null;
                 }
-                upload = new MemoryStream(masked);
+                bytes = masked;
             }
 
-            try
-            {
-                image.BlobUri = storage.Upload(device.Id + "_" + fileName, upload);
-            }
-            finally
-            {
-                if (!ReferenceEquals(upload, content))
-                {
-                    upload.Dispose();
-                }
-            }
+            await storage.WriteAsync(db, image, device, fileName, bytes, cancellationToken);
             db.Images.Add(image);
             return image;
         }

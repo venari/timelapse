@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using timelapse.api.Helpers;
 using timelapse.api.Services;
+using timelapse.api.Storage;
 using timelapse.core.models;
 using timelapse.infrastructure;
 
@@ -14,23 +15,23 @@ namespace timelapse.api{
     [Authorize]
     public class ImageController : ControllerBase{
 
-        public ImageController(AppDbContext appDbContext, ILogger<ImageController> logger, IConfiguration configuration, IMemoryCache memoryCache, AccessService access){
+        public ImageController(AppDbContext appDbContext, ILogger<ImageController> logger, AccessService access, ImageStorage imageStorage){
             _appDbContext = appDbContext;
             _access = access;
             _logger = logger;
-            _storageHelper = new StorageHelper(configuration, logger, memoryCache);
+            _imageStorage = imageStorage;
         }
 
         private AppDbContext _appDbContext;
         private ILogger _logger;
-        private StorageHelper _storageHelper;
+        private ImageStorage _imageStorage;
         private AccessService _access;
         
         // ESP32 devices upload here directly, identified by SerialNumber - no user login
         // involved, so this stays open regardless of the class-level [Authorize] above.
         [AllowAnonymous]
         [HttpPost]
-        public ActionResult<Image> Post([FromForm] ImagePostModel model){
+        public async Task<ActionResult<Image>> Post([FromForm] ImagePostModel model){
 
             // _logger.LogInformation("In Image Post");
             // _logger.LogInformation("SerialNumber: " + model.SerialNumber);
@@ -60,8 +61,15 @@ namespace timelapse.api{
             // needs masking but can't be decoded is dropped rather than stored unmasked, and still
             // answered 200: anything else makes the camera retry it forever and hold up its backlog.
             Image? image;
-            using(var content = model.File.OpenReadStream()){
-                image = ImageIngest.Store(_appDbContext, _storageHelper, _logger, device, content, model.File.FileName, timestamp);
+            try{
+                using(var content = model.File.OpenReadStream()){
+                    image = await ImageIngest.StoreAsync(_appDbContext, _imageStorage, _logger, device, content, model.File.FileName, timestamp);
+                }
+            } catch(StorageException ex){
+                // The team's own storage couldn't take it (recorded on the location for its
+                // admins). Not 200, so the camera keeps the photo and sends it again later -
+                // it's never put in platform storage instead.
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = ex.Message });
             }
             if(image == null){
                 // Not added to the context, so EF won't fill this in - and the camera reads its
@@ -162,7 +170,13 @@ namespace timelapse.api{
                 return new NotFoundResult();
             }
 
-            var blob = image.BlobUri == null ? null : await _storageHelper.OpenBlobAsync(image.BlobUri);
+            (Stream Content, string ContentType)? blob;
+            try{
+                blob = await _imageStorage.OpenAsync(_appDbContext, image, HttpContext.RequestAborted);
+            } catch(StorageException ex){
+                _logger.LogWarning(ex, "Couldn't read image {ImageId} from storage location {StorageLocationId}: {Reason}", image.Id, image.StorageLocationId, ex.Message);
+                return StatusCode(StatusCodes.Status502BadGateway);
+            }
             if(blob == null){
                 return new NotFoundResult();
             }

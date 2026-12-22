@@ -1,3 +1,4 @@
+using timelapse.api.Storage;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -21,17 +22,17 @@ namespace timelapse.api.ExternalImagery
         private readonly AppDbContext _db;
         private readonly ImagerySourceRegistry _sources;
         private readonly FeedSecretProtector _secrets;
-        private readonly StorageHelper _storage;
+        private readonly ImageStorage _storage;
         private readonly OverlayTextReader _overlayReader;
         private readonly ILogger<ExternalFeedPoller> _logger;
 
         public ExternalFeedPoller(AppDbContext db, ImagerySourceRegistry sources, FeedSecretProtector secrets,
-            OverlayTextReader overlayReader, IConfiguration configuration, IMemoryCache memoryCache, ILogger<ExternalFeedPoller> logger)
+            OverlayTextReader overlayReader, ImageStorage storage, ILogger<ExternalFeedPoller> logger)
         {
             _db = db;
             _sources = sources;
             _secrets = secrets;
-            _storage = new StorageHelper(configuration, logger, memoryCache);
+            _storage = storage;
             _overlayReader = overlayReader;
             _logger = logger;
         }
@@ -59,7 +60,7 @@ namespace timelapse.api.ExternalImagery
                 {
                     try
                     {
-                        if (StoreImage(feed, config, fetched, started))
+                        if (await StoreImageAsync(feed, config, fetched, started, cancellationToken))
                         {
                             stored++;
                         }
@@ -103,9 +104,16 @@ namespace timelapse.api.ExternalImagery
             catch (Exception ex)
             {
                 feed.ConsecutiveFailures++;
-                feed.LastError = Truncate(ex is ImagerySourceException ? ex.Message : $"Unexpected error: {ex.Message}");
+                // A storage failure leaves the feed's state as it was, so the photo is fetched
+                // again next time rather than skipped as already seen.
+                feed.LastError = Truncate(ex switch
+                {
+                    ImagerySourceException => ex.Message,
+                    StorageException => $"Couldn't store the photo in the team's storage: {ex.Message}",
+                    _ => $"Unexpected error: {ex.Message}",
+                });
                 feed.NextPollAt = started + Backoff(feed.PollIntervalS, feed.ConsecutiveFailures);
-                if (ex is ImagerySourceException)
+                if (ex is ImagerySourceException or StorageException)
                 {
                     _logger.LogWarning("External feed {FeedId} (device {DeviceId}) failed ({Failures} in a row): {Error}",
                         feed.Id, feed.DeviceId, feed.ConsecutiveFailures, ex.Message);
@@ -119,7 +127,7 @@ namespace timelapse.api.ExternalImagery
             await _db.SaveChangesAsync(CancellationToken.None);
         }
 
-        private bool StoreImage(ExternalFeed feed, FeedConfig config, FetchedImage fetched, DateTime fetchedAt)
+        private async Task<bool> StoreImageAsync(ExternalFeed feed, FeedConfig config, FetchedImage fetched, DateTime fetchedAt, CancellationToken cancellationToken)
         {
             var normalised = ImageIngest.NormaliseToJpeg(fetched.Bytes)
                 ?? throw new ImagerySourceException($"What the source returned ({fetched.Bytes.Length} bytes) isn't an image this server can read. JPEG, PNG and WebP work.");
@@ -151,7 +159,7 @@ namespace timelapse.api.ExternalImagery
             var hash = Convert.ToHexString(SHA256.HashData(normalised.Jpeg))[..8].ToLowerInvariant();
             var fileName = $"feed{feed.Id}_{taken:yyyyMMdd_HHmmss}_{hash}.jpg";
             using var content = new MemoryStream(normalised.Jpeg);
-            var image = ImageIngest.Store(_db, _storage, _logger, feed.Device, content, fileName, taken);
+            var image = await ImageIngest.StoreAsync(_db, _storage, _logger, feed.Device, content, fileName, taken, cancellationToken);
             return image != null;
         }
 

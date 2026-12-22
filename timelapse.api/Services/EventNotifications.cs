@@ -1,3 +1,4 @@
+using timelapse.api.Storage;
 using System.Threading.Channels;
 using Humanizer;
 using Microsoft.EntityFrameworkCore;
@@ -72,15 +73,15 @@ namespace timelapse.api.Services
 
         private readonly AppDbContext _db;
         private readonly IEmailSender _emailSender;
-        private readonly StorageHelper _storage;
+        private readonly ImageStorage _storage;
         private readonly ILogger<EventNotificationService> _logger;
 
-        public EventNotificationService(AppDbContext db, IEmailSender emailSender, IConfiguration configuration,
-            IMemoryCache memoryCache, ILogger<EventNotificationService> logger)
+        public EventNotificationService(AppDbContext db, IEmailSender emailSender, ImageStorage storage,
+            ILogger<EventNotificationService> logger)
         {
             _db = db;
             _emailSender = emailSender;
-            _storage = new StorageHelper(configuration, logger, memoryCache);
+            _storage = storage;
             _logger = logger;
         }
 
@@ -161,7 +162,7 @@ namespace timelapse.api.Services
             var inEvent = await source
                 .Where(i => i.Timestamp >= start && i.Timestamp <= end)
                 .OrderBy(i => i.Timestamp)
-                .Select(i => new { i.Id, i.Timestamp, i.BlobUri })
+                .Select(i => new Image { Id = i.Id, Timestamp = i.Timestamp, BlobUri = i.BlobUri, StorageLocationId = i.StorageLocationId, StorageKey = i.StorageKey })
                 .ToListAsync(cancellationToken);
             if (inEvent.Count == 0)
             {
@@ -169,7 +170,7 @@ namespace timelapse.api.Services
                 inEvent = await _db.Images
                     .Where(i => ids.Contains(i.Id))
                     .OrderBy(i => i.Timestamp)
-                    .Select(i => new { i.Id, i.Timestamp, i.BlobUri })
+                    .Select(i => new Image { Id = i.Id, Timestamp = i.Timestamp, BlobUri = i.BlobUri, StorageLocationId = i.StorageLocationId, StorageKey = i.StorageKey })
                     .ToListAsync(cancellationToken);
             }
 
@@ -180,7 +181,7 @@ namespace timelapse.api.Services
             var result = new List<(DateTime, byte[])>();
             foreach (var image in picks.DistinctBy(i => i.Id))
             {
-                var jpeg = await ShrinkForEmail(image.BlobUri, cancellationToken);
+                var jpeg = await ShrinkForEmail(image, cancellationToken);
                 if (jpeg != null)
                 {
                     result.Add((image.Timestamp, jpeg));
@@ -189,15 +190,12 @@ namespace timelapse.api.Services
             return result;
         }
 
-        private async Task<byte[]?> ShrinkForEmail(Uri? blobUri, CancellationToken cancellationToken)
+        private async Task<byte[]?> ShrinkForEmail(Image picture, CancellationToken cancellationToken)
         {
-            if (blobUri == null)
-            {
-                return null;
-            }
+            var blobUri = (object?)picture.BlobUri ?? picture.StorageKey;
             try
             {
-                var blob = await _storage.OpenBlobAsync(blobUri);
+                var blob = await _storage.OpenAsync(_db, picture, cancellationToken);
                 if (blob == null)
                 {
                     return null;

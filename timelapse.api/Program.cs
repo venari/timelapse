@@ -150,6 +150,12 @@ builder.Services.AddSingleton<timelapse.api.ExternalImagery.SafeHttp>();
 builder.Services.AddSingleton<timelapse.api.ExternalImagery.IImagerySource, timelapse.api.ExternalImagery.HttpImagerySource>();
 builder.Services.AddSingleton<timelapse.api.ExternalImagery.ImagerySourceRegistry>();
 builder.Services.AddSingleton<timelapse.api.ExternalImagery.FeedSecretProtector>();
+// Teams' own photo storage (see StorageLocation). Add a provider here to offer it.
+builder.Services.AddSingleton<timelapse.api.Storage.IStorageProvider, timelapse.api.Storage.S3StorageProvider>();
+builder.Services.AddSingleton<timelapse.api.Storage.IStorageProvider, timelapse.api.Storage.AzureBlobStorageProvider>();
+builder.Services.AddSingleton<timelapse.api.Storage.StorageProviderRegistry>();
+builder.Services.AddSingleton<timelapse.api.Storage.StorageSecretProtector>();
+builder.Services.AddSingleton<timelapse.api.Storage.ImageStorage>();
 // Reads dates and times burnt into feed photos (in-process OCR; loads its model on first use).
 builder.Services.AddSingleton<timelapse.api.ExternalImagery.OverlayTextReader>();
 builder.Services.AddScoped<timelapse.api.ExternalImagery.ExternalFeedPoller>();

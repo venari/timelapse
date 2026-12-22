@@ -12,6 +12,9 @@ public class Team
     public string Name {get; set;} = "";
     public DateTime CreatedAt {get; set;} = DateTime.UtcNow;
     public bool Archived {get; set;} = false;
+    // Where the team's photos are stored, unless a project or site says otherwise (see
+    // StorageLocation). Null: the platform's storage.
+    public int? StorageLocationId {get; set;}
 
     [JsonIgnore]
     public List<TeamMember> Members {get;} = new();
