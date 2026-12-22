@@ -283,8 +283,9 @@ namespace timelapse.infrastructure
 
             var connectionString = WithPoolCap(_configuration.GetConnectionString("DefaultConnection"));
             // _logger.LogInformation(connectionString);
-            optionsBuilder.UseNpgsql(connectionString)
-            // , npgsqlOptions => npgsqlOptions.CommandTimeout(300)) // If we're running a particularly slow migration - e.g. adding missing indexes
+            // Under the EF tools (database update), an hour per command: index builds on the images
+            // table take longer than the 30 s default. The app itself keeps the default.
+            optionsBuilder.UseNpgsql(connectionString, npgsqlOptions => npgsqlOptions.CommandTimeout(EF.IsDesignTime ? 3600 : null))
             .UseSnakeCaseNamingConvention();
         }
 

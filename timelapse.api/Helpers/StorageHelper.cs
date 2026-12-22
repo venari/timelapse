@@ -139,18 +139,10 @@ namespace timelapse.api.Helpers
         // one), and a container-scoped SAS only reaches one of them - the account credentials in
         // the connection string reach all. Refuses blobs in any other account. Null if missing.
         public async Task<(Stream Content, string ContentType)?> OpenBlobAsync(Uri blobUri){
-            blobServiceClient ??= new Azure.Storage.Blobs.BlobServiceClient(azureStorageConnectionString);
-            if(!string.Equals(blobUri.Host, blobServiceClient.Uri.Host, StringComparison.OrdinalIgnoreCase)){
-                _logger.LogWarning("Refusing to open blob outside this storage account: {BlobHost}", blobUri.Host);
+            var blob = ResolveBlob(blobUri);
+            if(blob == null){
                 return null;
             }
-            var parts = blobUri.AbsolutePath.TrimStart('/').Split('/', 2);
-            if(parts.Length != 2 || parts[0] == "" || parts[1] == ""){
-                return null;
-            }
-            var blob = blobServiceClient
-                .GetBlobContainerClient(Uri.UnescapeDataString(parts[0]))
-                .GetBlobClient(Uri.UnescapeDataString(parts[1]));
             try{
                 var download = await blob.DownloadStreamingAsync();
                 // Uploads never set a content type, so blobs come back as octet-stream.
@@ -165,6 +157,46 @@ namespace timelapse.api.Helpers
                 _logger.LogWarning("Blob not found ({BlobErrorCode}): {BlobUri}", ex.ErrorCode, blobUri);
                 return null;
             }
+        }
+
+        // A read-only link to the blob that a browser can load directly until `expiresOn`, its
+        // response carrying `cacheControl`. Needs the account key in the connection string (a
+        // SAS-only connection string can't sign); null when it can't be made.
+        public Uri SignedReadUrl(Uri blobUri, DateTimeOffset expiresOn, string cacheControl){
+            var blob = ResolveBlob(blobUri);
+            if(blob == null || !blob.CanGenerateSasUri){
+                return null;
+            }
+            return blob.GenerateSasUri(new Azure.Storage.Sas.BlobSasBuilder(Azure.Storage.Sas.BlobSasPermissions.Read, expiresOn){
+                BlobContainerName = blob.BlobContainerName,
+                BlobName = blob.Name,
+                Resource = "b",
+                CacheControl = cacheControl,
+            });
+        }
+
+        // The blob a stored URI names, if it's in this account. The emulator (Azurite) puts the
+        // account name first in the path - http://127.0.0.1:10000/devstoreaccount1/container/blob -
+        // so that part is skipped when the account's own URI has it.
+        private Azure.Storage.Blobs.BlobClient ResolveBlob(Uri blobUri){
+            blobServiceClient ??= new Azure.Storage.Blobs.BlobServiceClient(azureStorageConnectionString);
+            var account = blobServiceClient.Uri;
+            if(!string.Equals(blobUri.Host, account.Host, StringComparison.OrdinalIgnoreCase) || blobUri.Port != account.Port){
+                _logger.LogWarning("Refusing to open blob outside this storage account: {BlobHost}", blobUri.Host);
+                return null;
+            }
+            var path = blobUri.AbsolutePath.TrimStart('/');
+            var accountPath = account.AbsolutePath.Trim('/');
+            if(accountPath != "" && path.StartsWith(accountPath + "/", StringComparison.Ordinal)){
+                path = path.Substring(accountPath.Length + 1);
+            }
+            var parts = path.Split('/', 2);
+            if(parts.Length != 2 || parts[0] == "" || parts[1] == ""){
+                return null;
+            }
+            return blobServiceClient
+                .GetBlobContainerClient(Uri.UnescapeDataString(parts[0]))
+                .GetBlobClient(Uri.UnescapeDataString(parts[1]));
         }
     }
 }

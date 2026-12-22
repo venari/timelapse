@@ -38,6 +38,8 @@ namespace timelapse.api.Storage
                     new("virtual", "Virtual-hosted (bucket.endpoint)"),
                     new("path", "Path-style (endpoint/bucket)"),
                 ], Help: "Leave on Automatic unless the provider says otherwise. MinIO needs path-style."),
+                StorageDelivery.Field("Straight from storage gives each viewer a short-lived signed link to the photo, so downloads come from the bucket instead of passing through Envirocam. "
+                    + "Choose Through Envirocam if the bucket only accepts connections from particular addresses."),
                 new("accessKeyId", "Access key ID", SourceFieldType.Text, Required: true),
                 new("secretAccessKey", "Secret access key", SourceFieldType.Password, Required: true, Secret: true),
             ]);
@@ -90,7 +92,8 @@ namespace timelapse.api.Storage
                 _ => endpoint != "",
             };
             var client = new AmazonS3Client(new BasicAWSCredentials(config.Get("accessKeyId").Trim(), config.Get("secretAccessKey").Trim()), s3Config);
-            return new S3Store(client, config.Get("bucket").Trim(), Prefix(config), endpoint == "" ? "Amazon S3" : new Uri(endpoint).Host);
+            return new S3Store(client, config.Get("bucket").Trim(), Prefix(config), endpoint == "" ? "Amazon S3" : new Uri(endpoint).Host, StorageDelivery.Direct(config),
+                endpoint.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? Protocol.HTTP : Protocol.HTTPS);
         }
 
         private static string Prefix(FeedConfig config)
@@ -118,13 +121,36 @@ namespace timelapse.api.Storage
             private readonly string _bucket;
             private readonly string _prefix;
             private readonly string _where;
+            private readonly bool _direct;
+            private readonly Protocol _protocol;
 
-            public S3Store(AmazonS3Client client, string bucket, string prefix, string where)
+            public S3Store(AmazonS3Client client, string bucket, string prefix, string where, bool direct, Protocol protocol)
             {
+                _protocol = protocol;
                 _client = client;
                 _bucket = bucket;
                 _prefix = prefix;
                 _where = where;
+                _direct = direct;
+            }
+
+            public Uri? SignedReadUrl(string key, DateTimeOffset expiresOn, string cacheControl)
+            {
+                if (!_direct)
+                {
+                    return null;
+                }
+                var request = new GetPreSignedUrlRequest
+                {
+                    BucketName = _bucket,
+                    Key = _prefix + key,
+                    Verb = HttpVerb.GET,
+                    Expires = expiresOn.UtcDateTime,
+                    // The SDK signs https links unless told otherwise, whatever the endpoint says.
+                    Protocol = _protocol,
+                };
+                request.ResponseHeaderOverrides.CacheControl = cacheControl;
+                return new Uri(_client.GetPreSignedURL(request));
             }
 
             public async Task PutAsync(string key, byte[] content, string contentType, CancellationToken cancellationToken)

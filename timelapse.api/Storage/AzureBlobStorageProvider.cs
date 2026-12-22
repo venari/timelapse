@@ -2,6 +2,7 @@ using Azure;
 using Azure.Core.Pipeline;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using Azure.Storage.Sas;
 using timelapse.api.ExternalImagery;
 
 namespace timelapse.api.Storage
@@ -40,6 +41,9 @@ namespace timelapse.api.Storage
                 new("prefix", "Folder", SourceFieldType.Text,
                     Placeholder: "envirocam/",
                     Help: "Optional. Photos go under this folder in the container, as <folder>device-<id>/<yyyy>/<MM>/<dd>/<file>."),
+                StorageDelivery.Field("Straight from storage gives each viewer a short-lived read-only link to the photo, so downloads come from the storage account instead of passing through Envirocam. "
+                    + "Choose Through Envirocam if the account's firewall only accepts particular addresses. (With a container SAS URL photos always go through Envirocam.)",
+                    WhenConnectionString),
             ]);
 
         public IEnumerable<string> Validate(FeedConfig config)
@@ -94,7 +98,7 @@ namespace timelapse.api.Storage
             var container = config.Get("auth", "connectionString") == "sas"
                 ? new BlobContainerClient(new Uri(config.Get("sasUrl").Trim()), options)
                 : new BlobContainerClient(config.Get("connectionString").Trim(), config.Get("container").Trim(), options);
-            return new AzureStore(container, Prefix(config));
+            return new AzureStore(container, Prefix(config), StorageDelivery.Direct(config));
         }
 
         private static string Prefix(FeedConfig config)
@@ -110,11 +114,31 @@ namespace timelapse.api.Storage
         {
             private readonly BlobContainerClient _container;
             private readonly string _prefix;
+            private readonly bool _direct;
 
-            public AzureStore(BlobContainerClient container, string prefix)
+            public AzureStore(BlobContainerClient container, string prefix, bool direct)
             {
                 _container = container;
                 _prefix = prefix;
+                _direct = direct;
+            }
+
+            // Needs the account key: a client made from a container SAS (or a connection string
+            // holding one) can't sign, and handing out that SAS itself would give away writing.
+            public Uri? SignedReadUrl(string key, DateTimeOffset expiresOn, string cacheControl)
+            {
+                var blob = _container.GetBlobClient(_prefix + key);
+                if (!_direct || !blob.CanGenerateSasUri)
+                {
+                    return null;
+                }
+                return blob.GenerateSasUri(new BlobSasBuilder(BlobSasPermissions.Read, expiresOn)
+                {
+                    BlobContainerName = blob.BlobContainerName,
+                    BlobName = blob.Name,
+                    Resource = "b",
+                    CacheControl = cacheControl,
+                });
             }
 
             private string Where => $"{_container.AccountName}/{_container.Name}";

@@ -18,17 +18,71 @@ namespace timelapse.api.Storage
         private readonly StorageSecretProtector _protector;
         private readonly ILogger<ImageStorage> _logger;
         private readonly StorageHelper _platform;
+        private readonly SafeHttp _http;
+        private readonly ImageLinkOptions _links;
+        private readonly bool _allowPlainHttpLinks;
         // One client per location, rebuilt when its settings or credentials change.
         private readonly ConcurrentDictionary<int, (string Stamp, IObjectStore Store)> _stores = new();
 
         public ImageStorage(StorageProviderRegistry providers, StorageSecretProtector protector, IConfiguration configuration,
-            IMemoryCache memoryCache, ILogger<ImageStorage> logger)
+            IMemoryCache memoryCache, SafeHttp http, IHostEnvironment environment, ILogger<ImageStorage> logger)
         {
             _providers = providers;
             _protector = protector;
             _logger = logger;
+            _http = http;
             _platform = new StorageHelper(configuration, logger, memoryCache);
+            _links = configuration.GetSection("ImageLinks").Get<ImageLinkOptions>() ?? new ImageLinkOptions();
+            // The web app is served over https, where a browser won't load an http photo. Local
+            // emulators (Azurite, MinIO) are plain http, so allow that in development only.
+            _allowPlainHttpLinks = environment.IsDevelopment();
         }
+
+        // "ImageLinks" in appsettings: whether the image proxy redirects viewers to signed links
+        // instead of streaming photos itself, for teams' storage and for the platform's.
+        public class ImageLinkOptions
+        {
+            public bool Enabled { get; set; } = true;
+            public bool Platform { get; set; } = true;
+            // How long a signed link works. The proxy's redirect is cached for half of it, so a
+            // browser never follows a cached redirect to a link that has run out.
+            public int LinkMinutes { get; set; } = 240;
+        }
+
+        public record DirectLink(Uri Url, TimeSpan CacheRedirectFor);
+
+        // Where a viewer's browser can load the photo straight from its storage, or null to
+        // stream it through the API (links turned off, the location set to "through Envirocam",
+        // credentials that can't sign, or an http address a browser on https won't load).
+        // StorageException if the location's credentials can't be read.
+        public async Task<DirectLink?> DirectLinkAsync(AppDbContext db, Image image, CancellationToken cancellationToken = default)
+        {
+            if (!_links.Enabled)
+            {
+                return null;
+            }
+            var lifetime = TimeSpan.FromMinutes(Math.Max(10, _links.LinkMinutes));
+            var expiresOn = DateTimeOffset.UtcNow + lifetime;
+            // The photo itself never changes, so the browser may keep it as long as it likes.
+            var cacheControl = $"private, max-age={(int)lifetime.TotalSeconds}, immutable";
+            Uri? url;
+            if (image.StorageLocationId is int locationId)
+            {
+                var location = await db.StorageLocations.AsNoTracking().FirstOrDefaultAsync(l => l.Id == locationId, cancellationToken);
+                if (location == null || image.StorageKey == null)
+                {
+                    return null;
+                }
+                url = Store(location).SignedReadUrl(image.StorageKey, expiresOn, cacheControl);
+            }
+            else
+            {
+                url = _links.Platform && image.BlobUri != null ? _platform.SignedReadUrl(image.BlobUri, expiresOn, cacheControl) : null;
+            }
+            return url != null && BrowserCanLoad(url) ? new DirectLink(url, lifetime / 2) : null;
+        }
+
+        private bool BrowserCanLoad(Uri url) => url.Scheme == Uri.UriSchemeHttps || _allowPlainHttpLinks && url.Scheme == Uri.UriSchemeHttp;
 
         // The storage location for a photo the device took at `timestamp`: the site it was placed
         // at then, else that site's project, else the site's team - or, when it wasn't placed
@@ -154,16 +208,76 @@ namespace timelapse.api.Storage
             {
                 return new VerifyResult(false, $"Wrote a test file but couldn't read it back: {ex.Message}", null);
             }
-            string? warning = null;
+            var linkProblem = await CheckSignedLinkAsync(store, key, content, cancellationToken);
+            string? warning = linkProblem?.Warning;
             try
             {
                 await store.DeleteAsync(key, cancellationToken);
             }
             catch (StorageException)
             {
-                warning = $"Couldn't delete the test file {key} (no delete permission?). That's fine - photos are never deleted - but you may want to remove it yourself.";
+                warning = (warning == null ? "" : warning + " ")
+                    + $"Couldn't delete the test file {key} (no delete permission?). That's fine - photos are never deleted - but you may want to remove it yourself.";
+            }
+            if (linkProblem?.Error is { } error)
+            {
+                return new VerifyResult(false, error, warning);
             }
             return new VerifyResult(true, $"Wrote, read back and removed a test file in {(DateTime.UtcNow - started).TotalMilliseconds:0} ms.", warning);
+        }
+
+        // When viewers are to load photos straight from the storage, proves a signed link to the
+        // test file works - fetched from here, which is as close to a viewer's browser as the
+        // server can get (it can't see a firewall that only lets this server in, hence the help
+        // text on the choice).
+        private async Task<(string? Error, string? Warning)?> CheckSignedLinkAsync(IObjectStore store, string key, byte[] content, CancellationToken cancellationToken)
+        {
+            if (!_links.Enabled)
+            {
+                return null;
+            }
+            Uri? link;
+            try
+            {
+                link = store.SignedReadUrl(key, DateTimeOffset.UtcNow.AddMinutes(10), "no-store");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return ($"Couldn't make a signed link for viewers to load photos with: {ex.Message}. Choose \"Through Envirocam\" under Viewers load photos, or check the credentials.", null);
+            }
+            if (link == null)
+            {
+                return null;
+            }
+            if (!BrowserCanLoad(link))
+            {
+                return (null, "This storage's address isn't https, so browsers can't load photos from it directly - they'll go through Envirocam instead.");
+            }
+            const string advice = "Choose \"Through Envirocam\" under Viewers load photos, or check the storage accepts signed links.";
+            try
+            {
+                using var client = new HttpClient(_http.CreateHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+                using var response = await client.GetAsync(link, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return ($"Viewers wouldn't be able to load photos: a signed link to the test file was refused ({(int)response.StatusCode} {response.ReasonPhrase}). {advice}", null);
+                }
+                var body = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+                if (!body.SequenceEqual(content))
+                {
+                    return ($"Viewers wouldn't be able to load photos: a signed link to the test file returned something else. {advice}", null);
+                }
+            }
+            catch (HttpRequestException ex)
+            {
+                var reason = ex.InnerException is ImagerySourceException blocked ? blocked.Message : ex.Message;
+                return ($"Viewers wouldn't be able to load photos: couldn't fetch a signed link to the test file ({reason}). {advice}", null);
+            }
+            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return ($"Viewers wouldn't be able to load photos: a signed link to the test file timed out. {advice}", null);
+            }
+            return null;
         }
 
         public record VerifyResult(bool Ok, string Message, string? Warning);

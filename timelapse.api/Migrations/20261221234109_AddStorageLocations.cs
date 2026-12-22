@@ -93,24 +93,21 @@ namespace timelapse.api.Migrations
                 table: "projects",
                 column: "storage_location_id");
 
-            migrationBuilder.CreateIndex(
-                name: "ix_images_storage_location_id",
-                table: "images",
-                column: "storage_location_id",
-                filter: "storage_location_id IS NOT NULL");
+            // ix_images_storage_location_id is built in the next migration, concurrently: on the
+            // live images table (millions of rows) a plain CREATE INDEX outlasted EF's command
+            // timeout and blocks uploads while it runs.
 
             migrationBuilder.CreateIndex(
                 name: "ix_storage_locations_team_id",
                 table: "storage_locations",
                 column: "team_id");
 
-            migrationBuilder.AddForeignKey(
-                name: "fk_images_storage_locations_storage_location_id",
-                table: "images",
-                column: "storage_location_id",
-                principalTable: "storage_locations",
-                principalColumn: "id",
-                onDelete: ReferentialAction.Restrict);
+            // NOT VALID: every existing image has a NULL storage_location_id, so there is nothing to
+            // check - this skips the full scan of the images table that validating would do. New
+            // and updated rows are still checked.
+            migrationBuilder.Sql(
+                "ALTER TABLE images ADD CONSTRAINT fk_images_storage_locations_storage_location_id " +
+                "FOREIGN KEY (storage_location_id) REFERENCES storage_locations (id) ON DELETE RESTRICT NOT VALID;");
 
             migrationBuilder.AddForeignKey(
                 name: "fk_projects_storage_locations_storage_location_id",
@@ -170,10 +167,6 @@ namespace timelapse.api.Migrations
             migrationBuilder.DropIndex(
                 name: "ix_projects_storage_location_id",
                 table: "projects");
-
-            migrationBuilder.DropIndex(
-                name: "ix_images_storage_location_id",
-                table: "images");
 
             migrationBuilder.DropColumn(
                 name: "storage_location_id",

@@ -159,15 +159,33 @@ namespace timelapse.api{
             return images;
         }
 
-        // The only way the UI loads image bytes: through here, so the access check applies (blobs
-        // are never exposed to the browser directly). A frame never changes, so the browser may
-        // keep it - the image player relies on that to play frames it has already loaded.
+        // The only way the UI asks for a photo: through here, so the access check applies. The
+        // browser only ever gets a short-lived read link for the one photo it was allowed, never
+        // credentials or a listing. A frame never changes, so the browser may keep it - the
+        // image player relies on that to play frames it has already loaded.
         [HttpGet("Proxy/{imageId}")]
         public async Task<IActionResult> ProxyImage(int imageId){
             var image = _appDbContext.Images.FirstOrDefault(i => i.Id == imageId);
             
             if(image == null || !_access.CanViewImage(image)){
                 return new NotFoundResult();
+            }
+
+            // Normally the browser is sent on to a short-lived signed link, so the photo comes
+            // straight from its storage and its bytes never pass through (or are billed to) this
+            // server. The redirect is private and cached for less than the link lasts, so the
+            // player keeps hitting the browser cache while replaying frames.
+            try{
+                var link = await _imageStorage.DirectLinkAsync(_appDbContext, image, HttpContext.RequestAborted);
+                if(link != null){
+                    Response.Headers.CacheControl = $"private, max-age={(int)link.CacheRedirectFor.TotalSeconds}";
+                    // The storage provider has no need to know which Envirocam page asked.
+                    Response.Headers["Referrer-Policy"] = "no-referrer";
+                    return Redirect(link.Url.AbsoluteUri);
+                }
+            } catch(StorageException ex){
+                // Streaming below will fail the same way and say so.
+                _logger.LogDebug(ex, "No direct link for image {ImageId}", image.Id);
             }
 
             (Stream Content, string ContentType)? blob;

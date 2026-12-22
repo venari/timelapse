@@ -31,12 +31,32 @@ namespace timelapse.api.Storage
         // Null if there's no such object.
         Task<(Stream Content, string? ContentType)?> OpenReadAsync(string key, CancellationToken cancellationToken);
         Task DeleteAsync(string key, CancellationToken cancellationToken);
+
+        // A read-only link a viewer's browser can load the object from directly, until
+        // `expiresOn`, with `cacheControl` on its response - so photo downloads are served (and
+        // billed) by the storage, not the API. Made locally, without a request. Null when this
+        // store can't sign links or its location is set to serve photos through the API.
+        Uri? SignedReadUrl(string key, DateTimeOffset expiresOn, string cacheControl) => null;
     }
 
     // A storage failure put in words for a team admin - wrong key, no such bucket, can't connect.
     public class StorageException : Exception
     {
         public StorageException(string message, Exception? inner = null) : base(message, inner) { }
+    }
+
+    // The "Viewers load photos" choice every provider offers: signed links straight to the
+    // storage (the default), or streamed through the API.
+    public static class StorageDelivery
+    {
+        public static SourceField Field(string help, SourceFieldCondition? showWhen = null) =>
+            new("delivery", "Viewers load photos", SourceFieldType.Select, Default: "direct", Options:
+            [
+                new("direct", "Straight from this storage (recommended)"),
+                new("proxy", "Through Envirocam"),
+            ], Help: help, ShowWhen: showWhen);
+
+        public static bool Direct(FeedConfig config) => config.Get("delivery", "direct") != "proxy";
     }
 
     public class StorageProviderRegistry
