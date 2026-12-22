@@ -12,6 +12,7 @@ import { Loader2, Mail, Pencil, RefreshCw, UserMinus, X } from 'lucide-react';
 import { selectClass } from '@/lib/siteUi';
 import { DeviceClaimCard } from '@/components/DeviceClaimCard';
 import { ExternalFeedsCard } from '@/components/ExternalFeedsCard';
+import { TeamStorageCard } from '@/components/TeamStorageCard';
 import { ROLE_DESCRIPTIONS, ROLES_LOW_TO_HIGH } from '@/lib/teamRoles';
 import type { TeamDetail, TeamRole } from '@/types';
 
@@ -54,6 +55,7 @@ export function TeamView() {
         />
       )}
       <ExternalFeedsCard teamId={team.id} canAdd={team.canAddCameras} />
+      {team.canManageStorage && <TeamStorageCard teamId={team.id} />}
       {team.canManageMembers && <InviteForm team={team} />}
       <Members team={team} />
       {team.canManageMembers && team.invites.length > 0 && <Invites team={team} />}

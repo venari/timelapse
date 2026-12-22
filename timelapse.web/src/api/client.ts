@@ -35,6 +35,10 @@ import type {
   ExternalFeed,
   ExternalFeedRequest,
   ExternalFeedTestResult,
+  StorageLocation,
+  StorageLocationRequest,
+  StorageVerifyResult,
+  TeamStorage,
 } from '@/types';
 import { noteApiVersion } from '@/lib/version';
 
@@ -592,6 +596,40 @@ export const api = {
   async testExternalFeed(request: ExternalFeedRequest & { feedId?: number }): Promise<ExternalFeedTestResult> {
     const response = await apiClient.post<ExternalFeedTestResult>('/api/ExternalFeeds/Test', request);
     return response.data;
+  },
+
+  // Teams' own photo storage
+  async getStorageProviders(): Promise<SourceDescriptor[]> {
+    const response = await apiClient.get<SourceDescriptor[]>('/api/StorageLocations/Providers');
+    return response.data;
+  },
+
+  async getTeamStorage(teamId: number): Promise<TeamStorage> {
+    const response = await apiClient.get<TeamStorage>(`/api/StorageLocations/Team/${teamId}`);
+    return response.data;
+  },
+
+  async verifyStorage(request: StorageLocationRequest & { locationId?: number }): Promise<StorageVerifyResult> {
+    const response = await apiClient.post<StorageVerifyResult>('/api/StorageLocations/Verify', request);
+    return response.data;
+  },
+
+  async createStorageLocation(request: StorageLocationRequest): Promise<{ location: StorageLocation; warning: string | null }> {
+    const response = await apiClient.post<{ location: StorageLocation; warning: string | null }>('/api/StorageLocations', request);
+    return response.data;
+  },
+
+  async updateStorageLocation(id: number, request: StorageLocationRequest): Promise<{ location: StorageLocation; warning: string | null }> {
+    const response = await apiClient.put<{ location: StorageLocation; warning: string | null }>(`/api/StorageLocations/${id}`, request);
+    return response.data;
+  },
+
+  async deleteStorageLocation(id: number): Promise<void> {
+    await apiClient.delete(`/api/StorageLocations/${id}`);
+  },
+
+  async assignStorage(request: { teamId: number; level: 'team' | 'project' | 'site'; id?: number; storageLocationId: number | null }): Promise<void> {
+    await apiClient.put('/api/StorageLocations/Assign', request);
   },
 };
 

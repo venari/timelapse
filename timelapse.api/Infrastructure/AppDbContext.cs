@@ -43,6 +43,7 @@ namespace timelapse.infrastructure
         public DbSet<RecordedLocation> RecordedLocations { get; set; }
         public DbSet<Firmware> Firmware { get; set; }
         public DbSet<ExternalFeed> ExternalFeeds { get; set; }
+        public DbSet<StorageLocation> StorageLocations { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -240,6 +241,29 @@ namespace timelapse.infrastructure
             modelBuilder.Entity<ExternalFeed>()
                 .HasIndex(f => new { f.Enabled, f.NextPollAt });
 
+            // Teams' own storage (see StorageLocation). Restrict everywhere: a location can't be
+            // deleted while a team, project or site points at it, or any photo is stored in it.
+            modelBuilder.Entity<StorageLocation>().ToTable("storage_locations");
+            modelBuilder.Entity<StorageLocation>()
+                .HasOne(l => l.Team).WithMany()
+                .HasForeignKey(l => l.TeamId)
+                .OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<StorageLocation>().Property(l => l.Settings).HasColumnType("jsonb");
+            modelBuilder.Entity<StorageLocation>().Property(l => l.Provider).HasMaxLength(64);
+            modelBuilder.Entity<StorageLocation>().Property(l => l.Name).HasMaxLength(200);
+            modelBuilder.Entity<Team>().HasOne<StorageLocation>().WithMany()
+                .HasForeignKey(t => t.StorageLocationId).OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<Project>().HasOne<StorageLocation>().WithMany()
+                .HasForeignKey(p => p.StorageLocationId).OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<Site>().HasOne<StorageLocation>().WithMany()
+                .HasForeignKey(s => s.StorageLocationId).OnDelete(DeleteBehavior.Restrict);
+            modelBuilder.Entity<Image>().HasOne<StorageLocation>().WithMany()
+                .HasForeignKey(i => i.StorageLocationId).OnDelete(DeleteBehavior.Restrict);
+            // Partial: nearly every image is in platform storage, so this stays small - it's for
+            // "is anything still stored here?".
+            modelBuilder.Entity<Image>().HasIndex(i => i.StorageLocationId).HasFilter("storage_location_id IS NOT NULL");
+            modelBuilder.Entity<Image>().Property(i => i.StorageKey).HasMaxLength(1024);
+
             // modelBuilder.Entity<Event>()
             //     .HasOne(e => e.EventType);
         }
@@ -259,8 +283,9 @@ namespace timelapse.infrastructure
 
             var connectionString = WithPoolCap(_configuration.GetConnectionString("DefaultConnection"));
             // _logger.LogInformation(connectionString);
-            optionsBuilder.UseNpgsql(connectionString)
-            // , npgsqlOptions => npgsqlOptions.CommandTimeout(300)) // If we're running a particularly slow migration - e.g. adding missing indexes
+            // Under the EF tools (database update), an hour per command: index builds on the images
+            // table take longer than the 30 s default. The app itself keeps the default.
+            optionsBuilder.UseNpgsql(connectionString, npgsqlOptions => npgsqlOptions.CommandTimeout(EF.IsDesignTime ? 3600 : null))
             .UseSnakeCaseNamingConvention();
         }
 

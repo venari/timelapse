@@ -19,6 +19,11 @@ erDiagram
 
     devices ||--o{ telemetry : "reports"
     devices ||--o| external_feeds : "fetched from (feed cameras only)"
+    teams ||--o{ storage_locations : "own storage"
+    storage_locations |o--o{ teams : "chosen by (storage_location_id)"
+    storage_locations |o--o{ projects : "chosen by"
+    storage_locations |o--o{ sites : "chosen by"
+    storage_locations |o--o{ images : "stored in"
     devices ||--o{ images : "captures"
     devices ||--o{ recorded_locations : "GPS fixes"
     devices ||--o{ device_location : "legacy installed position"
@@ -161,7 +166,21 @@ erDiagram
         int id PK
         int device_id FK
         datetime timestamp "indexed"
-        string blob_uri "Azure blob"
+        string blob_uri "platform Azure blob; null when in a team's storage"
+        int storage_location_id FK "nullable, RESTRICT; partial index"
+        string storage_key "key within that location"
+    }
+    storage_locations {
+        int id PK
+        int team_id FK "RESTRICT"
+        string name
+        string provider "IStorageProvider type: s3, azure-blob"
+        jsonb settings "provider's non-secret fields (bucket, endpoint...)"
+        string secrets "keys, Data Protection encrypted"
+        datetime verified_at "last successful write+read check"
+        datetime last_error_at "nullable - last failed photo write"
+        string last_error "nullable"
+        datetime created_at
     }
     recorded_locations {
         int id PK
@@ -232,4 +251,5 @@ erDiagram
 - **`telemetry.status`** stores the device's raw status JSON (PiJuice format on the Pi units, a different set of keys on the ESP32). Battery voltage and current, IO voltage, geo, WiFi/internet state and charge state are **computed properties** parsed from that JSON in `Telemetry.cs`. They are not columns.
 - **`unregistered_devices`** stands alone: these are serial numbers seen by the API that don't yet match a `devices` row.
 - **`event_comment`** comes from the abstract `Comment` / `EventComment` classes. EF finds it through `Event.Comments`; it has no `DbSet` of its own.
-- **Not in the database:** image binaries (in Azure blob storage, referenced by `images.blob_uri`), device log chunks and core dumps (sent straight to append/blob storage by `LogController`), and `AggregatedTelemetry` (a query-time DTO that holds min/max/avg per time bucket).
+- **Photo storage (`storage_locations`):** a team can keep photos in its own storage (S3-compatible or Azure) instead of the platform's. `teams`, `projects` and `sites` each have a nullable `storage_location_id`; a photo goes to its site's choice, else the project's, else the site team's (a camera not on any site: its owner team's), else platform storage. Each image records where it went (`storage_location_id` + `storage_key`, or `blob_uri` for platform storage), so changing a site's storage only affects new photos. Locations are RESTRICT-referenced: one in use, or holding photos, can't be deleted, and once it holds photos only its name and credentials can change.
+- **Not in the database:** image binaries (in the platform's Azure blob storage, referenced by `images.blob_uri`, or in a team's storage location), device log chunks and core dumps (sent straight to append/blob storage by `LogController`), and `AggregatedTelemetry` (a query-time DTO that holds min/max/avg per time bucket).

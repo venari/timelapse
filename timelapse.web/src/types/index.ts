@@ -137,6 +137,7 @@ export interface TeamDetail {
   canRename: boolean;
   canManageMembers: boolean;
   canAddCameras: boolean;
+  canManageStorage: boolean;
   assignableRoles: TeamRole[];
   members: TeamMemberRow[];
   invites: TeamInviteRow[];
@@ -283,7 +284,7 @@ export interface Telemetry {
 export interface Image {
   id: number;
   timestamp: string;
-  blobUri: string;
+  blobUri: string | null;
   deviceId: number;
 }
 
@@ -406,7 +407,7 @@ export interface EventDetail extends EventSummary {
   lastEditedDate: string;
   lastEditedBy: string;
   canEdit: boolean;
-  eventImages: { id: number; timestamp: string; blobUri: string; deviceId: number }[];
+  eventImages: { id: number; timestamp: string; blobUri: string | null; deviceId: number }[];
 }
 
 export interface CreateEventRequest {
@@ -665,4 +666,40 @@ export interface ExternalFeedTestResult {
     note: string | null;
     clockSuggestion: string | null;
   };
+}
+
+// A team's own photo storage (see StorageLocation in the API).
+export interface StorageLocation {
+  id: number;
+  teamId: number;
+  name: string;
+  provider: string;
+  providerName: string;
+  settings: Record<string, string>;
+  secretsSet: string[];
+  verifiedAt: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  imageCount: number;
+}
+
+export interface TeamStorage {
+  teamStorageLocationId: number | null;
+  locations: StorageLocation[];
+  projects: { id: number; name: string; storageLocationId: number | null }[];
+  sites: { id: number; name: string; projectId: number | null; storageLocationId: number | null }[];
+}
+
+export interface StorageLocationRequest {
+  teamId?: number;
+  name?: string;
+  provider?: string;
+  settings?: Record<string, string>;
+  secrets?: Record<string, string>;
+}
+
+export interface StorageVerifyResult {
+  ok: boolean;
+  message: string;
+  warning: string | null;
 }

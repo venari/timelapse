@@ -14,6 +14,9 @@ public class Project
     public string Name {get; set;} = "";
     public string Description {get; set;} = "";
     public bool Archived {get; set;} = false;
+    // Where photos from the project's sites are stored, unless a site says otherwise. Null:
+    // the team's choice (see StorageLocation).
+    public int? StorageLocationId {get; set;}
 
     [JsonIgnore]
     public List<Site> Sites {get;} = new();
@@ -38,6 +41,9 @@ public class Site
     public double? Latitude {get; set;}
     public double? Longitude {get; set;}
     public bool Archived {get; set;} = false;
+    // Where photos taken at this site are stored. Null: the project's, else the team's choice
+    // (see StorageLocation).
+    public int? StorageLocationId {get; set;}
     public DateTime CreatedAt {get; set;} = DateTime.UtcNow;
 
     [JsonIgnore]

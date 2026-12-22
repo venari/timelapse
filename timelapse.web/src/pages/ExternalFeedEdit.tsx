@@ -9,10 +9,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { selectClass } from '@/lib/siteUi';
 import { getImageUrl } from '@/lib/imageUtils';
-import { RegionPicker } from '@/components/RegionPicker';
+import { DescriptorFieldInput as FieldInput } from '@/components/DescriptorFieldInput';
 import type { ExternalFeed, ExternalFeedRequest, ExternalFeedTestResult, SourceDescriptor, SourceField } from '@/types';
 
 // One external imagery feed: /team/:teamId/feeds/new to add one, /team/:teamId/feeds/:feedId to
@@ -417,75 +416,6 @@ function FeedForm({ teamId, feed, sources }: { teamId: number; feed?: ExternalFe
       </div>
       {remove.isError && <p className="text-sm text-destructive">{errorMessage(remove.error)}</p>}
     </form>
-  );
-}
-
-function FieldInput({
-  field,
-  sampleImage,
-  value,
-  isSet,
-  onChange,
-  onClear,
-}: {
-  field: SourceField;
-  sampleImage: string | null;
-  value: string;
-  isSet: boolean;
-  onChange: (value: string) => void;
-  onClear: () => void;
-}) {
-  const id = `feed-field-${field.key}`;
-  let input;
-  if (field.type === 'Select') {
-    input = (
-      <select id={id} className={selectClass} value={value} onChange={(e) => onChange(e.target.value)}>
-        {!field.required && !field.default && <option value="">-</option>}
-        {(field.options ?? []).map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    );
-  } else if (field.type === 'Region') {
-    input = sampleImage ? (
-      <RegionPicker imageUrl={sampleImage} value={value} onChange={onChange} />
-    ) : (
-      <p className="text-sm text-muted-foreground rounded-md border border-dashed p-3">
-        Press <strong>Test</strong> (under Connection) to fetch a sample photo, then draw the box on it.
-      </p>
-    );
-  } else if (field.type === 'TextArea') {
-    input = <Textarea id={id} rows={3} value={value} placeholder={field.placeholder ?? undefined} onChange={(e) => onChange(e.target.value)} />;
-  } else {
-    const type = field.type === 'Password' ? 'password' : field.type === 'Number' ? 'number' : field.type === 'Url' ? 'url' : 'text';
-    input = (
-      <Input
-        id={id}
-        type={type}
-        value={value}
-        autoComplete={field.secret ? 'new-password' : 'off'}
-        placeholder={isSet ? '•••••••• saved - leave blank to keep' : (field.placeholder ?? undefined)}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    );
-  }
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={id}>
-        {field.label}
-        {/* A select with a default always has a value - not "optional" in any useful sense. */}
-        {!field.required && !(field.type === 'Select' && field.default) && <span className="text-muted-foreground font-normal"> (optional)</span>}
-      </Label>
-      {input}
-      {field.help && <p className="text-xs text-muted-foreground">{field.help}</p>}
-      {field.secret && isSet && !field.required && (
-        <button type="button" className="text-xs text-muted-foreground underline" onClick={onClear}>
-          Remove the saved value
-        </button>
-      )}
-    </div>
   );
 }
 

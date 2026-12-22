@@ -1051,7 +1051,6 @@ namespace timelapse.api.Migrations
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
                     b.Property<string>("BlobUri")
-                        .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("blob_uri");
 
@@ -1063,12 +1062,25 @@ namespace timelapse.api.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("received_at");
 
+                    b.Property<string>("StorageKey")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("storage_key");
+
+                    b.Property<int?>("StorageLocationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("storage_location_id");
+
                     b.Property<DateTime>("Timestamp")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("timestamp");
 
                     b.HasKey("Id")
                         .HasName("pk_images");
+
+                    b.HasIndex("StorageLocationId")
+                        .HasDatabaseName("ix_images_storage_location_id")
+                        .HasFilter("storage_location_id IS NOT NULL");
 
                     b.HasIndex("Timestamp")
                         .HasDatabaseName("ix_images_timestamp");
@@ -1102,12 +1114,19 @@ namespace timelapse.api.Migrations
                         .HasColumnType("text")
                         .HasColumnName("name");
 
+                    b.Property<int?>("StorageLocationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("storage_location_id");
+
                     b.Property<int>("TeamId")
                         .HasColumnType("integer")
                         .HasColumnName("team_id");
 
                     b.HasKey("Id")
                         .HasName("pk_projects");
+
+                    b.HasIndex("StorageLocationId")
+                        .HasDatabaseName("ix_projects_storage_location_id");
 
                     b.HasIndex("TeamId")
                         .HasDatabaseName("ix_projects_team_id");
@@ -1188,6 +1207,10 @@ namespace timelapse.api.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("project_id");
 
+                    b.Property<int?>("StorageLocationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("storage_location_id");
+
                     b.Property<int>("TeamId")
                         .HasColumnType("integer")
                         .HasColumnName("team_id");
@@ -1198,10 +1221,72 @@ namespace timelapse.api.Migrations
                     b.HasIndex("ProjectId")
                         .HasDatabaseName("ix_sites_project_id");
 
+                    b.HasIndex("StorageLocationId")
+                        .HasDatabaseName("ix_sites_storage_location_id");
+
                     b.HasIndex("TeamId")
                         .HasDatabaseName("ix_sites_team_id");
 
                     b.ToTable("sites", (string)null);
+                });
+
+            modelBuilder.Entity("timelapse.core.models.StorageLocation", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("text")
+                        .HasColumnName("last_error");
+
+                    b.Property<DateTime?>("LastErrorAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_error_at");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("provider");
+
+                    b.Property<string>("Secrets")
+                        .HasColumnType("text")
+                        .HasColumnName("secrets");
+
+                    b.Property<string>("Settings")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("settings");
+
+                    b.Property<int>("TeamId")
+                        .HasColumnType("integer")
+                        .HasColumnName("team_id");
+
+                    b.Property<DateTime?>("VerifiedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("verified_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_storage_locations");
+
+                    b.HasIndex("TeamId")
+                        .HasDatabaseName("ix_storage_locations_team_id");
+
+                    b.ToTable("storage_locations", (string)null);
                 });
 
             modelBuilder.Entity("timelapse.core.models.Team", b =>
@@ -1226,8 +1311,15 @@ namespace timelapse.api.Migrations
                         .HasColumnType("text")
                         .HasColumnName("name");
 
+                    b.Property<int?>("StorageLocationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("storage_location_id");
+
                     b.HasKey("Id")
                         .HasName("pk_teams");
+
+                    b.HasIndex("StorageLocationId")
+                        .HasDatabaseName("ix_teams_storage_location_id");
 
                     b.ToTable("teams", (string)null);
                 });
@@ -1735,11 +1827,23 @@ namespace timelapse.api.Migrations
                         .IsRequired()
                         .HasConstraintName("fk_images_devices_device_id");
 
+                    b.HasOne("timelapse.core.models.StorageLocation", null)
+                        .WithMany()
+                        .HasForeignKey("StorageLocationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_images_storage_locations_storage_location_id");
+
                     b.Navigation("Device");
                 });
 
             modelBuilder.Entity("timelapse.core.models.Project", b =>
                 {
+                    b.HasOne("timelapse.core.models.StorageLocation", null)
+                        .WithMany()
+                        .HasForeignKey("StorageLocationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_projects_storage_locations_storage_location_id");
+
                     b.HasOne("timelapse.core.models.Team", "Team")
                         .WithMany("Projects")
                         .HasForeignKey("TeamId")
@@ -1770,6 +1874,12 @@ namespace timelapse.api.Migrations
                         .OnDelete(DeleteBehavior.SetNull)
                         .HasConstraintName("fk_sites_projects_project_id");
 
+                    b.HasOne("timelapse.core.models.StorageLocation", null)
+                        .WithMany()
+                        .HasForeignKey("StorageLocationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_sites_storage_locations_storage_location_id");
+
                     b.HasOne("timelapse.core.models.Team", "Team")
                         .WithMany("Sites")
                         .HasForeignKey("TeamId")
@@ -1780,6 +1890,27 @@ namespace timelapse.api.Migrations
                     b.Navigation("Project");
 
                     b.Navigation("Team");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.StorageLocation", b =>
+                {
+                    b.HasOne("timelapse.core.models.Team", "Team")
+                        .WithMany()
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_storage_locations_teams_team_id");
+
+                    b.Navigation("Team");
+                });
+
+            modelBuilder.Entity("timelapse.core.models.Team", b =>
+                {
+                    b.HasOne("timelapse.core.models.StorageLocation", null)
+                        .WithMany()
+                        .HasForeignKey("StorageLocationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_teams_storage_locations_storage_location_id");
                 });
 
             modelBuilder.Entity("timelapse.core.models.TeamInvite", b =>

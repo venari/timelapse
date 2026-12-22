@@ -16,10 +16,13 @@ namespace timelapse.api.ExternalImagery
 
         // `value` gives a field's effective value: what was submitted, else what's stored (for a
         // secret left blank on edit), else its default.
-        public static List<string> Validate(IImagerySource source, Func<string, string> value)
+        public static List<string> Validate(IImagerySource source, Func<string, string> value) => Validate(source.Descriptor, value);
+
+        // For any descriptor - storage providers use the same fields as feed sources.
+        public static List<string> Validate(SourceDescriptor descriptor, Func<string, string> value)
         {
             var errors = new List<string>();
-            foreach (var field in source.Descriptor.Fields)
+            foreach (var field in descriptor.Fields)
             {
                 if (!Applies(field, value))
                 {
@@ -62,10 +65,13 @@ namespace timelapse.api.ExternalImagery
 
         // The plain settings to store: the source's non-secret fields that were given, trimmed.
         // Unknown keys are dropped, so a client can't stash anything else in the row.
-        public static Dictionary<string, string> PlainSettings(IImagerySource source, IReadOnlyDictionary<string, string>? submitted)
+        public static Dictionary<string, string> PlainSettings(IImagerySource source, IReadOnlyDictionary<string, string>? submitted) =>
+            PlainSettings(source.Descriptor, submitted);
+
+        public static Dictionary<string, string> PlainSettings(SourceDescriptor descriptor, IReadOnlyDictionary<string, string>? submitted)
         {
             var result = new Dictionary<string, string>();
-            foreach (var field in source.Descriptor.Fields.Where(f => !f.Secret))
+            foreach (var field in descriptor.Fields.Where(f => !f.Secret))
             {
                 if (submitted != null && submitted.TryGetValue(field.Key, out var v) && v != null)
                 {
@@ -78,11 +84,15 @@ namespace timelapse.api.ExternalImagery
         // The secrets to store: the submitted ones where given (blank = keep what's stored), less
         // any the client asked to clear, limited to the source's secret fields.
         public static Dictionary<string, string> MergeSecrets(IImagerySource source, IReadOnlyDictionary<string, string> stored,
+            IReadOnlyDictionary<string, string>? submitted, IEnumerable<string>? clear) =>
+            MergeSecrets(source.Descriptor, stored, submitted, clear);
+
+        public static Dictionary<string, string> MergeSecrets(SourceDescriptor descriptor, IReadOnlyDictionary<string, string> stored,
             IReadOnlyDictionary<string, string>? submitted, IEnumerable<string>? clear)
         {
             var clearSet = new HashSet<string>(clear ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
             var result = new Dictionary<string, string>();
-            foreach (var field in source.Descriptor.Fields.Where(f => f.Secret))
+            foreach (var field in descriptor.Fields.Where(f => f.Secret))
             {
                 if (submitted != null && submitted.TryGetValue(field.Key, out var v) && !string.IsNullOrEmpty(v))
                 {

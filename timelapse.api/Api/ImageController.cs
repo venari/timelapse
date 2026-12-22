@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using timelapse.api.Helpers;
 using timelapse.api.Services;
+using timelapse.api.Storage;
 using timelapse.core.models;
 using timelapse.infrastructure;
 
@@ -14,23 +15,23 @@ namespace timelapse.api{
     [Authorize]
     public class ImageController : ControllerBase{
 
-        public ImageController(AppDbContext appDbContext, ILogger<ImageController> logger, IConfiguration configuration, IMemoryCache memoryCache, AccessService access){
+        public ImageController(AppDbContext appDbContext, ILogger<ImageController> logger, AccessService access, ImageStorage imageStorage){
             _appDbContext = appDbContext;
             _access = access;
             _logger = logger;
-            _storageHelper = new StorageHelper(configuration, logger, memoryCache);
+            _imageStorage = imageStorage;
         }
 
         private AppDbContext _appDbContext;
         private ILogger _logger;
-        private StorageHelper _storageHelper;
+        private ImageStorage _imageStorage;
         private AccessService _access;
         
         // ESP32 devices upload here directly, identified by SerialNumber - no user login
         // involved, so this stays open regardless of the class-level [Authorize] above.
         [AllowAnonymous]
         [HttpPost]
-        public ActionResult<Image> Post([FromForm] ImagePostModel model){
+        public async Task<ActionResult<Image>> Post([FromForm] ImagePostModel model){
 
             // _logger.LogInformation("In Image Post");
             // _logger.LogInformation("SerialNumber: " + model.SerialNumber);
@@ -60,8 +61,15 @@ namespace timelapse.api{
             // needs masking but can't be decoded is dropped rather than stored unmasked, and still
             // answered 200: anything else makes the camera retry it forever and hold up its backlog.
             Image? image;
-            using(var content = model.File.OpenReadStream()){
-                image = ImageIngest.Store(_appDbContext, _storageHelper, _logger, device, content, model.File.FileName, timestamp);
+            try{
+                using(var content = model.File.OpenReadStream()){
+                    image = await ImageIngest.StoreAsync(_appDbContext, _imageStorage, _logger, device, content, model.File.FileName, timestamp);
+                }
+            } catch(StorageException ex){
+                // The team's own storage couldn't take it (recorded on the location for its
+                // admins). Not 200, so the camera keeps the photo and sends it again later -
+                // it's never put in platform storage instead.
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = ex.Message });
             }
             if(image == null){
                 // Not added to the context, so EF won't fill this in - and the camera reads its
@@ -151,9 +159,10 @@ namespace timelapse.api{
             return images;
         }
 
-        // The only way the UI loads image bytes: through here, so the access check applies (blobs
-        // are never exposed to the browser directly). A frame never changes, so the browser may
-        // keep it - the image player relies on that to play frames it has already loaded.
+        // The only way the UI asks for a photo: through here, so the access check applies. The
+        // browser only ever gets a short-lived read link for the one photo it was allowed, never
+        // credentials or a listing. A frame never changes, so the browser may keep it - the
+        // image player relies on that to play frames it has already loaded.
         [HttpGet("Proxy/{imageId}")]
         public async Task<IActionResult> ProxyImage(int imageId){
             var image = _appDbContext.Images.FirstOrDefault(i => i.Id == imageId);
@@ -162,7 +171,30 @@ namespace timelapse.api{
                 return new NotFoundResult();
             }
 
-            var blob = image.BlobUri == null ? null : await _storageHelper.OpenBlobAsync(image.BlobUri);
+            // Normally the browser is sent on to a short-lived signed link, so the photo comes
+            // straight from its storage and its bytes never pass through (or are billed to) this
+            // server. The redirect is private and cached for less than the link lasts, so the
+            // player keeps hitting the browser cache while replaying frames.
+            try{
+                var link = await _imageStorage.DirectLinkAsync(_appDbContext, image, HttpContext.RequestAborted);
+                if(link != null){
+                    Response.Headers.CacheControl = $"private, max-age={(int)link.CacheRedirectFor.TotalSeconds}";
+                    // The storage provider has no need to know which Envirocam page asked.
+                    Response.Headers["Referrer-Policy"] = "no-referrer";
+                    return Redirect(link.Url.AbsoluteUri);
+                }
+            } catch(StorageException ex){
+                // Streaming below will fail the same way and say so.
+                _logger.LogDebug(ex, "No direct link for image {ImageId}", image.Id);
+            }
+
+            (Stream Content, string ContentType)? blob;
+            try{
+                blob = await _imageStorage.OpenAsync(_appDbContext, image, HttpContext.RequestAborted);
+            } catch(StorageException ex){
+                _logger.LogWarning(ex, "Couldn't read image {ImageId} from storage location {StorageLocationId}: {Reason}", image.Id, image.StorageLocationId, ex.Message);
+                return StatusCode(StatusCodes.Status502BadGateway);
+            }
             if(blob == null){
                 return new NotFoundResult();
             }
