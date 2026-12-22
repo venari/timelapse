@@ -295,7 +295,7 @@ namespace timelapse.api
 
             try
             {
-                var stored = sameSource ? _secrets.Unprotect(feed!.Secrets) : new Dictionary<string, string>();
+                var stored = sameSource ? StoredSecretsOrNone(feed!.Secrets) : new Dictionary<string, string>();
                 var plain = FeedSettingsValidator.PlainSettings(source, request.Settings);
                 var secrets = FeedSettingsValidator.MergeSecrets(source, stored, request.Secrets, request.ClearSecrets);
                 var errors = Validate(source, "test", plain, secrets, source.Descriptor.MinPollIntervalS);
@@ -441,6 +441,20 @@ namespace timelapse.api
                 feed.CreatedAt,
                 CanManage = canManage,
             };
+        }
+
+        // A feed's saved credentials, or none if they can't be decrypted (saved under other
+        // encryption keys) - the request then has to supply them again.
+        private Dictionary<string, string> StoredSecretsOrNone(string? stored)
+        {
+            try
+            {
+                return _secrets.Unprotect(stored);
+            }
+            catch (ImagerySourceException)
+            {
+                return new Dictionary<string, string>();
+            }
         }
     }
 }

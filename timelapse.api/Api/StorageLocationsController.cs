@@ -326,9 +326,11 @@ namespace timelapse.api
                     ? _secrets.Unprotect(existing.Secrets)
                     : new Dictionary<string, string>();
             }
-            catch (StorageException ex)
+            catch (StorageException)
             {
-                return new Prepared(ex.Message);
+                // Unreadable (saved under other encryption keys - e.g. by a local API sharing this
+                // database): treat as not set, so entering them again repairs the location.
+                stored = new Dictionary<string, string>();
             }
             var plain = FeedSettingsValidator.PlainSettings(provider.Descriptor, request.Settings);
             var secrets = FeedSettingsValidator.MergeSecrets(provider.Descriptor, stored, request.Secrets, null);
