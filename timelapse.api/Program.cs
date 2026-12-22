@@ -8,6 +8,7 @@ using Microsoft.OpenApi.Models;
 using timelapse.api.Data;
 using Serilog;
 using Serilog.Sinks.Grafana.Loki;
+using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -41,6 +42,32 @@ builder.Host.UseSerilog((ctx, cfg) =>
 });
 
 // Add services to the container.
+
+// Data Protection keys encrypt sign-in cookies, Identity tokens (password reset, email
+// confirmation) and the feed and storage credentials saved in the database. They're kept in the
+// storage account, not on this machine, so every instance using the same storage account - the
+// deployed app and a developer's local API pointed at the same database - can read what the
+// others saved. A fixed application name, because the default is the install folder, which
+// differs between machines. Each environment has its own storage account, so its own keys.
+var dataProtection = builder.Services.AddDataProtection()
+    .SetApplicationName(builder.Configuration["DataProtection:ApplicationName"] ?? "timelapse");
+var keysConnection = builder.Configuration["DataProtection:ConnectionString"] ?? builder.Configuration["STORAGE_CONNECTION_STRING"];
+if (builder.Configuration.GetValue("DataProtection:KeysInStorage", true) && !string.IsNullOrEmpty(keysConnection))
+{
+    var keysContainer = new Azure.Storage.Blobs.BlobContainerClient(keysConnection, builder.Configuration["DataProtection:Container"] ?? "dataprotection");
+    try
+    {
+        keysContainer.CreateIfNotExists();
+    }
+    catch (Exception ex)
+    {
+        // Not fatal here: Data Protection reports it when it first needs the keys. No fallback
+        // to local keys - that would quietly bring back the mismatch this exists to avoid.
+        // (Serilog isn't set up yet this early; App Service's log stream shows stderr.)
+        Console.Error.WriteLine($"Couldn't create the Data Protection keys container '{keysContainer.Name}': {ex.Message}");
+    }
+    dataProtection.PersistKeysToAzureBlobStorage(keysContainer.GetBlobClient("keys.xml"));
+}
 
 // Identity without its built-in UI - sign-in, password reset and account settings are React
 // pages backed by AuthController and AccountController. (AddDefaultIdentity would bring the
