@@ -174,7 +174,10 @@ builder.Services.AddHostedService<timelapse.api.Services.EventNotificationWorker
 // External imagery feeds: photos fetched from elsewhere on a schedule (see ExternalFeed). To add
 // a kind of source, implement IImagerySource and register it here - see ImagerySource.cs.
 builder.Services.AddSingleton<timelapse.api.ExternalImagery.SafeHttp>();
-builder.Services.AddSingleton<timelapse.api.ExternalImagery.IImagerySource, timelapse.api.ExternalImagery.HttpImagerySource>();
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.HttpImagerySource>();
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.IImagerySource>(sp => sp.GetRequiredService<timelapse.api.ExternalImagery.HttpImagerySource>());
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.WebPageImagerySource>();
+builder.Services.AddSingleton<timelapse.api.ExternalImagery.IImagerySource>(sp => sp.GetRequiredService<timelapse.api.ExternalImagery.WebPageImagerySource>());
 builder.Services.AddSingleton<timelapse.api.ExternalImagery.ImagerySourceRegistry>();
 builder.Services.AddSingleton<timelapse.api.ExternalImagery.FeedSecretProtector>();
 // Teams' own photo storage (see StorageLocation). Add a provider here to offer it.

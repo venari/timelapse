@@ -240,6 +240,7 @@ function FeedForm({ teamId, feed, sources }: { teamId: number; feed?: ExternalFe
       key={field.key}
       field={field}
       sampleImage={sampleImage}
+      onFindImages={() => api.findFeedImages({ ...request(), feedId: feed?.id })}
       value={value(field.key)}
       isSet={!!feed?.secretsSet.includes(field.key) && !clearSecrets.includes(field.key) && sourceType === feed?.sourceType}
       onChange={(v) => (field.secret ? setSecrets((s) => ({ ...s, [field.key]: v })) : setSettings((s) => ({ ...s, [field.key]: v })))}

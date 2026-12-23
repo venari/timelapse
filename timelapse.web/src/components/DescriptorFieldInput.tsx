@@ -3,13 +3,15 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { selectClass } from '@/lib/siteUi';
 import { RegionPicker } from '@/components/RegionPicker';
-import type { SourceField } from '@/types';
+import { PageImagePicker } from '@/components/PageImagePicker';
+import type { FindImagesResult, SourceField } from '@/types';
 
 // One field of a descriptor-driven form - an external feed source's settings, or a storage
 // provider's. The API describes the fields (SourceField); secrets show as "saved" once set.
 export function DescriptorFieldInput({
   field,
   sampleImage,
+  onFindImages,
   value,
   isSet,
   onChange,
@@ -18,6 +20,8 @@ export function DescriptorFieldInput({
   field: SourceField;
   // For a Region field: the photo to draw on (feeds only).
   sampleImage?: string | null;
+  // For an ImageSelector field: lists the images on the feed's page (feeds only).
+  onFindImages?: () => Promise<FindImagesResult>;
   value: string;
   isSet: boolean;
   onChange: (value: string) => void;
@@ -44,6 +48,8 @@ export function DescriptorFieldInput({
         Press <strong>Test</strong> (under Connection) to fetch a sample photo, then draw the box on it.
       </p>
     );
+  } else if (field.type === 'ImageSelector' && onFindImages) {
+    input = <PageImagePicker id={id} value={value} placeholder={field.placeholder ?? undefined} onChange={onChange} onFind={onFindImages} />;
   } else if (field.type === 'TextArea') {
     input = <Textarea id={id} rows={3} value={value} placeholder={field.placeholder ?? undefined} onChange={(e) => onChange(e.target.value)} />;
   } else {

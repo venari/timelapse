@@ -12,7 +12,9 @@ namespace timelapse.api.ExternalImagery
     [JsonConverter(typeof(JsonStringEnumConverter))]
     // Region: an area of the photo, "x,y,w,h" as fractions of its width and height - drawn on a
     // sample photo in the form.
-    public enum SourceFieldType { Text, Url, Password, Number, Select, TextArea, Region }
+    // ImageSelector: a CSS selector picking an image out of a web page - the form offers a
+    // picker (Find images) for it.
+    public enum SourceFieldType { Text, Url, Password, Number, Select, TextArea, Region, ImageSelector }
 
     public record SourceFieldOption(string Value, string Label);
 
@@ -62,6 +64,11 @@ namespace timelapse.api.ExternalImagery
             _settings.TryGetValue(key, out var v) && !string.IsNullOrEmpty(v) ? v
             : _secrets.TryGetValue(key, out var s) && !string.IsNullOrEmpty(s) ? s
             : fallback;
+
+        // The same configuration with one plain setting replaced - for a source that hands part
+        // of its work to another (a web page source fetching the image it found).
+        public FeedConfig With(string key, string value) =>
+            new(new Dictionary<string, string>(_settings) { [key] = value }, _secrets);
     }
 
     // One photo fetched from a source. CapturedAt is when the source says it was taken, if it

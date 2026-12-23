@@ -573,7 +573,8 @@ export interface Trends {
 // External imagery feeds - see ExternalFeedsController and ExternalImagery/ImagerySource.cs. Each
 // kind of source describes its own form fields, so the feed form is built from these.
 // Region: an area of the photo, "x,y,w,h" as fractions - drawn on a sample photo.
-export type SourceFieldType = 'Text' | 'Url' | 'Password' | 'Number' | 'Select' | 'TextArea' | 'Region';
+// ImageSelector: a CSS selector picking an image out of a web page, with a Find images picker.
+export type SourceFieldType = 'Text' | 'Url' | 'Password' | 'Number' | 'Select' | 'TextArea' | 'Region' | 'ImageSelector';
 
 export interface SourceField {
   key: string;
@@ -641,6 +642,25 @@ export interface ExternalFeedRequest {
   clearSecrets?: string[];
   pollIntervalS: number;
   enabled: boolean;
+}
+
+// A web page feed's picker: the images found on the page.
+export interface PageImage {
+  url: string;
+  // Picks out this image - what the feed's "Which image" field is set to.
+  selector: string;
+  kind: string;
+  alt: string | null;
+  width: number | null;
+  height: number | null;
+}
+
+export interface FindImagesResult {
+  ok: boolean;
+  error?: string;
+  pageUrl?: string;
+  images?: PageImage[];
+  note?: string | null;
 }
 
 export interface ExternalFeedTestResult {

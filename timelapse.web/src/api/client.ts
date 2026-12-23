@@ -35,6 +35,7 @@ import type {
   ExternalFeed,
   ExternalFeedRequest,
   ExternalFeedTestResult,
+  FindImagesResult,
   StorageLocation,
   StorageLocationRequest,
   StorageVerifyResult,
@@ -595,6 +596,11 @@ export const api = {
   // Fetches once with these settings without storing anything. feedId fills in stored secrets.
   async testExternalFeed(request: ExternalFeedRequest & { feedId?: number }): Promise<ExternalFeedTestResult> {
     const response = await apiClient.post<ExternalFeedTestResult>('/api/ExternalFeeds/Test', request);
+    return response.data;
+  },
+
+  async findFeedImages(request: ExternalFeedRequest & { feedId?: number }): Promise<FindImagesResult> {
+    const response = await apiClient.post<FindImagesResult>('/api/ExternalFeeds/FindImages', request);
     return response.data;
   },
 
