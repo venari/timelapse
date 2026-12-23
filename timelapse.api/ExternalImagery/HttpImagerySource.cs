@@ -27,6 +27,11 @@ namespace timelapse.api.ExternalImagery
         }
         private static readonly string[] AuthWithUser = { "basic", "digest" };
 
+        // Not a form field: set by a source that hands the image fetch to this one (the web page
+        // source), so credentials entered for its page only ever go to the page's own origin -
+        // never to another host the page's image lives on.
+        internal const string AuthOriginKey = "authOrigin";
+
         private readonly SafeHttp _http;
         private readonly ILogger<HttpImagerySource> _logger;
 
@@ -101,6 +106,14 @@ namespace timelapse.api.ExternalImagery
 
         private record HttpState(string? ETag, string? LastModified, string? Hash);
 
+        // The state for fetching a different URL than last time: only the content hash still
+        // means anything (an identical photo at a new address is still a duplicate).
+        internal static string? ForNewAddress(string? state)
+        {
+            var previous = ParseState(state);
+            return previous.Hash == null ? null : JsonSerializer.Serialize(new HttpState(null, null, previous.Hash));
+        }
+
         public async Task<FetchResult> FetchAsync(FeedConfig config, string? state, CancellationToken cancellationToken)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -129,55 +142,13 @@ namespace timelapse.api.ExternalImagery
         private async Task<FetchResult> FetchOnceAsync(FeedConfig config, string? state, CancellationToken cancellationToken)
         {
             var previous = ParseState(state);
-            var auth = config.Get("auth", "none").ToLowerInvariant();
-            var url = new Uri(config.Get("url").Trim());
-            if (auth == "query")
-            {
-                url = AddQuery(url, config.Get("queryParam", "api_key"), config.Get("queryValue"));
-            }
-
-            ICredentials? credentials = null;
-            if (auth == "digest")
-            {
-                // The handler answers the server's Digest challenge itself - but only for this
-                // origin, so a redirect elsewhere never gets the password.
-                credentials = new CredentialCache
-                {
-                    { new Uri(url.GetLeftPart(UriPartial.Authority)), "Digest", new NetworkCredential(config.Get("username"), config.Get("password")) },
-                };
-            }
-
-            using var handler = _http.CreateHandler(credentials);
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
-
-            // Redirects by hand, so headers carrying credentials only go to the origin they were
-            // entered for (HttpClient drops Authorization on redirect, but not custom headers).
-            var current = url;
+            var (url, auth, authOrigin) = Target(config);
+            using var client = CreateClient(config, auth, authOrigin);
             HttpResponseMessage? response = null;
             try
             {
-                for (var hop = 0; ; hop++)
-                {
-                    var sameOrigin = Uri.Compare(current, url, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
-                    using var request = BuildRequest(config, auth, current, sameOrigin, previous);
-                    response = await Send(client, request, url, cancellationToken);
-                    if (!IsRedirect(response.StatusCode))
-                    {
-                        break;
-                    }
-                    var location = response.Headers.Location;
-                    response.Dispose();
-                    response = null;
-                    if (location == null || hop >= MaxRedirects)
-                    {
-                        throw new ImagerySourceException(location == null ? "The server redirected without saying where to." : "Too many redirects.");
-                    }
-                    current = location.IsAbsoluteUri ? location : new Uri(current, location);
-                    if (current.Scheme != Uri.UriSchemeHttp && current.Scheme != Uri.UriSchemeHttps)
-                    {
-                        throw new ImagerySourceException("The server redirected to something that isn't a web address.");
-                    }
-                }
+                Uri current;
+                (response, current) = await SendFollowingRedirectsAsync(client, config, auth, url, authOrigin, previous, ImageAccept, cancellationToken);
 
                 if (response.StatusCode == HttpStatusCode.NotModified)
                 {
@@ -233,12 +204,155 @@ namespace timelapse.api.ExternalImagery
             }
         }
 
-        private HttpRequestMessage BuildRequest(FeedConfig config, string auth, Uri uri, bool sameOrigin, HttpState previous)
+        // A web page: the HTML of `config`'s "url", with the feed's authentication and headers, for
+        // a source that reads the page to find its image. FinalUrl is where redirects ended up -
+        // what relative addresses in the page are relative to.
+        internal record WebPage(string Html, Uri FinalUrl);
+
+        internal const int MaxPageBytes = 5 * 1024 * 1024;
+
+        internal async Task<WebPage> FetchPageAsync(FeedConfig config, CancellationToken cancellationToken)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(FetchTimeout);
+            try
+            {
+                for (var attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        return await FetchPageOnceAsync(config, timeout.Token);
+                    }
+                    catch (TransientFetchException ex) when (attempt < MaxAttempts)
+                    {
+                        _logger.LogInformation("Web page fetch attempt {Attempt} failed, retrying: {Error}", attempt, ex.Message);
+                        await Task.Delay(RetryDelay, timeout.Token);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new ImagerySourceException($"The web page took more than {FetchTimeout.TotalSeconds:0} seconds to load.");
+            }
+        }
+
+        private async Task<WebPage> FetchPageOnceAsync(FeedConfig config, CancellationToken cancellationToken)
+        {
+            var (url, auth, authOrigin) = Target(config);
+            using var client = CreateClient(config, auth, authOrigin);
+            var (response, current) = await SendFollowingRedirectsAsync(client, config, auth, url, authOrigin, new HttpState(null, null, null), PageAccept, cancellationToken);
+            using (response)
+            {
+                if (!response.IsSuccessStatusCode)
+                {
+                    var code = (int)response.StatusCode;
+                    var hint = code is 401 or 403 ? " - check the authentication settings" : code == 404 ? " - check the page address" : "";
+                    throw new ImagerySourceException($"The web page answered {code} {response.ReasonPhrase}{hint}.");
+                }
+                var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
+                if (mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ImagerySourceException("That address is an image itself, not a web page - use the \"Image URL (HTTP)\" source for it instead.");
+                }
+                if (mediaType != "" && !mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) && !mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ImagerySourceException($"The address returned {mediaType}, not a web page.");
+                }
+                byte[] bytes;
+                try
+                {
+                    bytes = await SafeHttp.ReadLimitedAsync(response.Content, MaxPageBytes, cancellationToken);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    throw new TransientFetchException("The server closed the connection part-way through sending the page.", ex);
+                }
+                var charset = response.Content.Headers.ContentType?.CharSet;
+                Encoding encoding;
+                try
+                {
+                    encoding = string.IsNullOrEmpty(charset) ? Encoding.UTF8 : Encoding.GetEncoding(charset.Trim('"'));
+                }
+                catch (ArgumentException)
+                {
+                    encoding = Encoding.UTF8;
+                }
+                return new WebPage(encoding.GetString(bytes), current);
+            }
+        }
+
+        // Where to fetch, how to sign in, and the origin credentials may be sent to: the URL's
+        // own, unless a source handing work to this one says otherwise (AuthOriginKey).
+        private static (Uri Url, string Auth, Uri AuthOrigin) Target(FeedConfig config)
+        {
+            var auth = config.Get("auth", "none").ToLowerInvariant();
+            var url = new Uri(config.Get("url").Trim());
+            var authOrigin = Uri.TryCreate(config.Get(AuthOriginKey), UriKind.Absolute, out var origin) ? origin : url;
+            if (auth == "query" && SameOrigin(url, authOrigin))
+            {
+                url = AddQuery(url, config.Get("queryParam", "api_key"), config.Get("queryValue"));
+            }
+            return (url, auth, authOrigin);
+        }
+
+        private HttpClient CreateClient(FeedConfig config, string auth, Uri authOrigin)
+        {
+            ICredentials? credentials = null;
+            if (auth == "digest")
+            {
+                // The handler answers the server's Digest challenge itself - but only for this
+                // origin, so a redirect elsewhere never gets the password.
+                credentials = new CredentialCache
+                {
+                    { new Uri(authOrigin.GetLeftPart(UriPartial.Authority)), "Digest", new NetworkCredential(config.Get("username"), config.Get("password")) },
+                };
+            }
+            // The client owns (and disposes) the handler.
+            return new HttpClient(_http.CreateHandler(credentials), disposeHandler: true) { Timeout = TimeSpan.FromSeconds(60) };
+        }
+
+        private static bool SameOrigin(Uri a, Uri b) =>
+            Uri.Compare(a, b, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
+
+        private static readonly string[] ImageAccept = { "image/*", "*/*;q=0.5" };
+        private static readonly string[] PageAccept = { "text/html", "application/xhtml+xml", "*/*;q=0.5" };
+
+        // Redirects by hand, so headers carrying credentials only go to the origin they were
+        // entered for (HttpClient drops Authorization on redirect, but not custom headers).
+        private async Task<(HttpResponseMessage Response, Uri FinalUrl)> SendFollowingRedirectsAsync(HttpClient client, FeedConfig config, string auth,
+            Uri url, Uri authOrigin, HttpState previous, string[] accept, CancellationToken cancellationToken)
+        {
+            var current = url;
+            for (var hop = 0; ; hop++)
+            {
+                using var request = BuildRequest(config, auth, current, SameOrigin(current, authOrigin), previous, accept);
+                var response = await Send(client, request, url, cancellationToken);
+                if (!IsRedirect(response.StatusCode))
+                {
+                    return (response, current);
+                }
+                var location = response.Headers.Location;
+                response.Dispose();
+                if (location == null || hop >= MaxRedirects)
+                {
+                    throw new ImagerySourceException(location == null ? "The server redirected without saying where to." : "Too many redirects.");
+                }
+                current = location.IsAbsoluteUri ? location : new Uri(current, location);
+                if (current.Scheme != Uri.UriSchemeHttp && current.Scheme != Uri.UriSchemeHttps)
+                {
+                    throw new ImagerySourceException("The server redirected to something that isn't a web address.");
+                }
+            }
+        }
+
+        private HttpRequestMessage BuildRequest(FeedConfig config, string auth, Uri uri, bool sameOrigin, HttpState previous, string[] accept)
         {
             var request = new HttpRequestMessage(HttpMethod.Get, uri);
             _http.Identify(request);
-            request.Headers.Accept.ParseAdd("image/*");
-            request.Headers.Accept.ParseAdd("*/*;q=0.5");
+            foreach (var type in accept)
+            {
+                request.Headers.Accept.ParseAdd(type);
+            }
             if (previous.ETag != null)
             {
                 request.Headers.TryAddWithoutValidation("If-None-Match", previous.ETag);

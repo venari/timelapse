@@ -353,6 +353,61 @@ namespace timelapse.api
             }
         }
 
+        // For a web page feed's picker: fetches the page (with the form's authentication and
+        // headers) and lists the images on it, each with a selector that picks it out. The
+        // browser shows them straight from their own addresses.
+        [HttpPost("FindImages")]
+        public async Task<ActionResult<object>> FindImages([FromBody] ExternalFeedTestRequest request, CancellationToken cancellationToken)
+        {
+            ExternalFeed? feed = null;
+            if (request.FeedId is int feedId)
+            {
+                feed = FindVisible(feedId);
+                if (feed == null)
+                {
+                    return NotFound();
+                }
+                if (!_access.CanManageDevice(feed.Device))
+                {
+                    return Forbid();
+                }
+            }
+            else if (request.TeamId is not int teamId || !_access.CanManageTeamContent(teamId))
+            {
+                return Forbid();
+            }
+            if (_sources.Find(request.SourceType) is not WebPageImagerySource source)
+            {
+                return BadRequest(new { error = "Finding images only works for web page feeds." });
+            }
+            var sameSource = feed != null && string.Equals(source.Descriptor.Type, feed.SourceType, StringComparison.OrdinalIgnoreCase);
+            var plain = FeedSettingsValidator.PlainSettings(source, request.Settings);
+            var secrets = FeedSettingsValidator.MergeSecrets(source, sameSource ? StoredSecretsOrNone(feed!.Secrets) : new Dictionary<string, string>(),
+                request.Secrets, request.ClearSecrets);
+            var config = new FeedConfig(plain, secrets);
+            if (!Uri.TryCreate(config.Get("pageUrl").Trim(), UriKind.Absolute, out var pageUrl) || pageUrl.Scheme is not ("http" or "https"))
+            {
+                return new { ok = false, error = "Enter the web page's address (starting https://) first." };
+            }
+            try
+            {
+                var (finalUrl, images) = await source.FindImagesAsync(config, cancellationToken);
+                return new
+                {
+                    ok = true,
+                    pageUrl = finalUrl.AbsoluteUri,
+                    images,
+                    note = images.Count == 0
+                        ? "No images in the page's HTML. The page may add them with JavaScript, which this can't run - look for the image's own address and use the Image URL source instead."
+                        : null,
+                };
+            }
+            catch (ImagerySourceException ex)
+            {
+                return new { ok = false, error = ex.Message };
+            }
+        }
+
         private static long Elapsed(DateTime started) => (long)(DateTime.UtcNow - started).TotalMilliseconds;
 
         private List<string> Validate(IImagerySource source, string name, IReadOnlyDictionary<string, string> plain,
