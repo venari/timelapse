@@ -373,6 +373,8 @@ extern "C" bool verifyRollbackLater()
 #define CLOCK_PLAUSIBLE_BEFORE_EPOCH 2082758400
 // A clock reading further than this past the last successful sync is also treated as garbage.
 #define CLOCK_MAX_AHEAD_OF_LAST_SYNC_S (400L * 86400L)
+// After a reset, so is one earlier than the last successful sync by more than this.
+#define CLOCK_MAX_BEHIND_LAST_SYNC_S   (5L * 60L)
 
 // Fastest-first AT+IPR values to try for the modem's own AT/data UART - see negotiateModemBaud().
 // 600-460800 is the *complete* <speed> range AT+IPR's write command accepts (SIM767XX Series AT
@@ -406,11 +408,16 @@ static const uint32_t MODEM_FAST_BAUDRATES[] = {460800, 230400};
 #define IR_METER_MAX_STEPS             6
 // Time per sensor line at 8 MHz xclk, measured from frame times on hardware (1506 ms / 5904 lines).
 #define IR_LINE_MS_AT_8MHZ             0.255f
-// High gain means noise, and noise compresses badly: most frames at 20x gain and up overflowed the
-// driver's 960 KB buffer at quality 10, each costing a 4 s timeout with the LEDs on (2026-12-27).
-#define IR_JPEG_QUALITY                10    // up to IR_LOW_NOISE_GAIN
+// High gain means noise, and noise compresses badly: with the filter blocking IR, frames at 20x gain
+// and up overflowed the driver's 960 KB buffer at quality 10, each costing a 4 s timeout with the
+// LEDs on. Properly lit ones have plenty of room: 180-220 KB at quality 10 and up to 8x gain, 170 KB
+// at quality 24 and 12x (2026-12-27).
+#define IR_JPEG_QUALITY                5     // up to IR_LOW_NOISE_GAIN
+#define IR_JPEG_QUALITY_MEDIUM         10    // up to IR_MEDIUM_NOISE_GAIN
+#define IR_MEDIUM_NOISE_GAIN           16.0f
 #define IR_JPEG_QUALITY_NOISY          24    // above it
-#define IR_JPEG_QUALITY_FALLBACK       40
+#define IR_JPEG_QUALITY_FALLBACK       20    // if that overflows anyway...
+#define IR_JPEG_QUALITY_FALLBACK_NOISY 40    // ...and for IR_JPEG_QUALITY_NOISY
 // checkIrLightPath(): fixed gain, and how long to wait after each change - over three frames at the
 // ~0.55 s a normal night frame takes.
 #define IR_CHECK_GAIN                  16
@@ -424,6 +431,7 @@ RTC_DATA_ATTR IrFilter irFilterPosition = IrFilter::Unknown;
 // The sensor's normal frame length (lines) while meterIrExposure() is in charge of it, else 0.
 int irNormalFrameLines = 0;
 int irJpegQuality = IR_JPEG_QUALITY;   // chosen by meterIrExposure() for the current lit photo
+uint32_t irLitAtMs = 0;                // when the LEDs came on for the current lit photo
 // Exposure lines x gain the last lit photo settled on, where the next one starts metering. 0 = none yet.
 RTC_DATA_ATTR float irLastLight = 0;
 // checkIrLightPath() has run since the last reset (deep sleep aside).
@@ -1191,13 +1199,22 @@ bool clockResetThisBoot = false;
 // 2026-11-30 file and pruning then deleted it as 9 years old, images were filed under 2035/ and
 // telemetry and an image were uploaded stamped 2035. Anything negative, from 2036 on, or more than
 // CLOCK_MAX_AHEAD_OF_LAST_SYNC_S past the last sync is reset to 0, so the normal unsynced-session
-// path (re-dated once a real sync happens) takes over. Can't catch a wrong-but-plausible clock.
+// path (re-dated once a real sync happens) takes over.
+//
+// A wrong-but-plausible clock is caught if it's earlier than the last sync, which a clock that kept
+// running can't be (2025-12-23 after an OTA restart on 2026-12-27, which would have filed photos a
+// year back had WiFi been down). Only checked once per boot and never after deep sleep, which the
+// clock survives: a bad last-sync record must not keep discarding a time set by phone or GPS.
 void sanitizeClockAtBoot()
 {
     time_t now = time(nullptr);
     if (now >= 0 && now < CLOCK_PLAUSIBLE_AFTER_EPOCH) {
         return;   // ordinary unsynced raw clock (fresh power-on counts up from 1970)
     }
+
+    static bool firstCheckThisBoot = true;
+    bool afterReset = firstCheckThisBoot && esp_reset_reason() != ESP_RST_DEEPSLEEP;
+    firstCheckThisBoot = false;
 
     const char *why = nullptr;
     time_t lastSync = readLastSyncTime();
@@ -1208,6 +1225,9 @@ void sanitizeClockAtBoot()
     } else if (lastSync >= CLOCK_PLAUSIBLE_AFTER_EPOCH && lastSync < CLOCK_PLAUSIBLE_BEFORE_EPOCH
                && (int64_t)now > (int64_t)lastSync + CLOCK_MAX_AHEAD_OF_LAST_SYNC_S) {
         why = "over 400 days after the last sync";
+    } else if (afterReset && lastSync < CLOCK_PLAUSIBLE_BEFORE_EPOCH
+               && (int64_t)now + CLOCK_MAX_BEHIND_LAST_SYNC_S < (int64_t)lastSync) {
+        why = "earlier than the last sync";
     }
     if (why == nullptr) {
         return;
@@ -5435,7 +5455,8 @@ void meterIrExposure(sensor_t *s)
         light = nextIrLight(light, brightness);
     }
     irLastLight = failed ? 0 : light;
-    irJpegQuality = exposure.gain <= IR_LOW_NOISE_GAIN ? IR_JPEG_QUALITY : IR_JPEG_QUALITY_NOISY;
+    irJpegQuality = exposure.gain <= IR_LOW_NOISE_GAIN ? IR_JPEG_QUALITY
+                    : exposure.gain <= IR_MEDIUM_NOISE_GAIN ? IR_JPEG_QUALITY_MEDIUM : IR_JPEG_QUALITY_NOISY;
     s->set_quality(s, irJpegQuality);
     logf("IR metering: %d step(s) in %lu ms - exposure %.0f ms, gain %.1fx, brightness %d%s%s", steps, millis() - startedMs,
          exposure.lines * lineMs, exposure.gain, brightness,
@@ -5579,6 +5600,7 @@ bool prepareIrForCapture()
         }
         return false;
     }
+    irLitAtMs = millis();
     if (sensor) {
         meterIrExposure(sensor);
     }
@@ -5604,7 +5626,6 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
     // saved image reflects the sensor's settled AEC/AWB state rather than whatever it started at.
     // Tunable via deviceConfig.cameraWarmupFrames (config.json / API) without a reflash.
     bool irLit = prepareIrForCapture();
-    uint32_t irLitAtMs = millis();
     uint8_t warmupFrames = deviceConfig.cameraWarmupFrames;
     if (irLit && warmupFrames < IR_MIN_WARMUP_FRAMES) {
         warmupFrames = IR_MIN_WARMUP_FRAMES;
@@ -5643,7 +5664,8 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
          heap_caps_get_free_size(MALLOC_CAP_SPIRAM), heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
 
     int jpegQuality = irNormalFrameLines != 0 ? irJpegQuality : CAPTURE_JPEG_QUALITY;
-    int fallbackQuality = irNormalFrameLines != 0 ? IR_JPEG_QUALITY_FALLBACK : CAPTURE_JPEG_QUALITY_FALLBACK;
+    int fallbackQuality = irNormalFrameLines == 0 ? CAPTURE_JPEG_QUALITY_FALLBACK
+                          : irJpegQuality == IR_JPEG_QUALITY_NOISY ? IR_JPEG_QUALITY_FALLBACK_NOISY : IR_JPEG_QUALITY_FALLBACK;
     uint32_t grabStartedMs = millis();
     camera_fb_t *frame = esp_camera_fb_get();
     if (irLit) {
