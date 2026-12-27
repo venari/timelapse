@@ -43,6 +43,7 @@
 #include "utilities.h"
 #include "secrets.h"
 #include "ir_driver.h"
+#include "ir_exposure.h"
 
 // FIRMWARE_VERSION / FIRMWARE_BOARD, generated each build by scripts/firmware_version.py (see
 // platformio.ini's extra_scripts). The fallbacks only apply to a build that skipped the script.
@@ -393,20 +394,22 @@ static const uint32_t MODEM_FAST_BAUDRATES[] = {460800, 230400};
 // light for a colour photo in between, and a lit photo is always greyscale.
 #define IR_NIGHT_SUN_ALTITUDE_DEG  (-6.0)
 // Frames discarded before a lit photo, if cameraWarmupFrames is lower. The driver's two buffers
-// (fb_count) can both hold frames from before the LEDs came on; the rest let auto gain settle.
-#define IR_MIN_WARMUP_FRAMES       4
-// Lit photos (OV5640 only) get a longer frame, so a longer exposure than setupCameraNightExposure()
-// can reach on its own, and a higher auto-gain limit - see applyIrExposure(). Both are in config.json.
-// Exposure is a multiple of the normal night exposure. The limit is what fits in the driver's 4 s
+// (fb_count) can both hold frames from before the LEDs came on or the exposure was settled.
+#define IR_MIN_WARMUP_FRAMES       3
+// Lit photos (OV5640 only) are metered by the firmware - see meterIrExposure(). These are the limits
+// it works within, both in config.json; it only goes near them when the scene is dark enough.
+// Exposure is a multiple of the normal night exposure, limited to what fits in the driver's 4 s
 // frame timeout, bearing in mind a grab can wait for most of one frame before getting the next.
 #define DEFAULT_IR_EXPOSURE_MULTIPLIER 3
 #define MAX_IR_EXPOSURE_MULTIPLIER     4
-#define DEFAULT_IR_MAX_GAIN            64    // The sensor's maximum. Auto gain only uses what it needs
-#define DEFAULT_SENSOR_GAIN_CEILING    0xF8  // The driver's own setting, ~15.5x (register is gain x 16)
-// High gain means noise, and noise compresses badly: at CAPTURE_JPEG_QUALITY a dark frame already
-// came close to the driver's 960 KB buffer at the normal gain limit (914 KB, 2026-12-27), and with
-// the raised limit most frames overflowed it at 10 and came out at 800-860 KB at 20.
-#define IR_JPEG_QUALITY                24
+#define DEFAULT_IR_MAX_GAIN            64    // The sensor's maximum
+#define IR_METER_MAX_STEPS             6
+// Time per sensor line at 8 MHz xclk, measured from frame times on hardware (1506 ms / 5904 lines).
+#define IR_LINE_MS_AT_8MHZ             0.255f
+// High gain means noise, and noise compresses badly: most frames at 20x gain and up overflowed the
+// driver's 960 KB buffer at quality 10, each costing a 4 s timeout with the LEDs on (2026-12-27).
+#define IR_JPEG_QUALITY                10    // up to IR_LOW_NOISE_GAIN
+#define IR_JPEG_QUALITY_NOISY          24    // above it
 #define IR_JPEG_QUALITY_FALLBACK       40
 // checkIrLightPath(): fixed gain, and how long to wait after each change - over three frames at the
 // ~0.55 s a normal night frame takes.
@@ -418,8 +421,11 @@ IrDriver irDriver;
 // Where the filter was last put. It latches, so it stays there through deep sleep, and only needs
 // moving on a change. RTC memory: any other reset makes it Unknown, and the next photo moves it.
 RTC_DATA_ATTR IrFilter irFilterPosition = IrFilter::Unknown;
-// The sensor's normal frame length (lines) while applyIrExposure() has it stretched, else 0.
+// The sensor's normal frame length (lines) while meterIrExposure() is in charge of it, else 0.
 int irNormalFrameLines = 0;
+int irJpegQuality = IR_JPEG_QUALITY;   // chosen by meterIrExposure() for the current lit photo
+// Exposure lines x gain the last lit photo settled on, where the next one starts metering. 0 = none yet.
+RTC_DATA_ATTR float irLastLight = 0;
 // checkIrLightPath() has run since the last reset (deep sleep aside).
 RTC_DATA_ATTR bool irLightPathChecked = false;
 
@@ -5363,37 +5369,78 @@ bool wantIrNight()
            && isNightForExposure(time(nullptr), deviceConfig.geoLat, deviceConfig.geoLon, IR_NIGHT_SUN_ALTITUDE_DEG);
 }
 
-// Stretches the sensor's frame (blank lines after the picture) and pins the exposure to it, and
-// raises the auto-gain limit. Undone by clearIrExposure().
-void applyIrExposure(sensor_t *s)
+// Sets the exposure for a lit photo, with the LEDs already on: tries one, reads back the sensor's
+// average brightness, and corrects until it's right. The sensor's own auto gain is too slow for
+// this - it was still at 55x, on a pure white frame, when the photo was taken (2026-12-27) - and
+// can't adjust the exposure time, which is what keeps gain (so noise) low. Starts from the last
+// photo's result, so it usually only has to confirm it. Undone by clearIrExposure().
+void meterIrExposure(sensor_t *s)
 {
     if (s->id.PID != OV5640_PID) {
         return;
     }
     if (irNormalFrameLines == 0) {
-        int lines = s->get_reg(s, 0x380e, 0xFFFF);
-        if (lines <= 0) {
+        int frameLines = s->get_reg(s, 0x380e, 0xFFFF);
+        if (frameLines <= NIGHT_EXPOSURE_MARGIN_LINES) {
             logLine("Couldn't read the sensor's frame length - IR photo keeps the normal exposure");
             return;
         }
-        irNormalFrameLines = lines;
+        irNormalFrameLines = frameLines;
     }
     // If the camera was started on the faster daytime clock (setup hotspot before the clock was set,
-    // or irMode "night" in daylight), add lines to make up the same exposure time.
+    // or irMode "night" in daylight), allow more lines to make up the same exposure time.
     float clockRatio = max(1.0f, (float)s->xclk_freq_hz / (float)max((uint32_t)1000000, deviceConfig.longExposureXclkHz));
-    int frameLines = min(65535, (int)(irNormalFrameLines * deviceConfig.irExposureMultiplier * clockRatio));
-    int gainCeiling = min(0x3FF, deviceConfig.irMaxGain * 16);
+    float lineMs = IR_LINE_MS_AT_8MHZ * 8000000.0f / s->xclk_freq_hz;
+    int normalLines = irNormalFrameLines - NIGHT_EXPOSURE_MARGIN_LINES;
+    int maxLines = min(65535, (int)(irNormalFrameLines * deviceConfig.irExposureMultiplier * clockRatio)) - NIGHT_EXPOSURE_MARGIN_LINES;
+    float minLight = IR_MIN_EXPOSURE_LINES;
+    float maxLight = (float)maxLines * deviceConfig.irMaxGain;
 
-    int failed = 0;
-    failed |= s->set_exposure_ctrl(s, 0);
-    failed |= s->set_aec2(s, 0);   // on the OV5640 this is its automatic night mode, which changes the frame length itself
-    failed |= s->set_gain_ctrl(s, 1);
-    failed |= s->set_reg(s, 0x380e, 0xFFFF, frameLines) < 0;   // before the exposure, which is limited to it
-    failed |= s->set_aec_value(s, frameLines - NIGHT_EXPOSURE_MARGIN_LINES);
-    failed |= s->set_reg(s, 0x3a18, 0x3FF, gainCeiling) < 0;
-    failed |= s->set_quality(s, IR_JPEG_QUALITY);
-    logf("IR exposure: %d lines (normal %d) at xclk=%d Hz, gain limit %ux%s", frameLines, irNormalFrameLines,
-         s->xclk_freq_hz, (unsigned)deviceConfig.irMaxGain, failed ? " - SENSOR WRITE FAILED" : "");
+    s->set_aec2(s, 0);           // on the OV5640 this is its automatic night mode, which changes the frame length itself
+    s->set_exposure_ctrl(s, 0);
+    s->set_gain_ctrl(s, 0);
+
+    uint32_t startedMs = millis();
+    float light = irLastLight > 0 ? irLastLight : normalLines * 2.0f;
+    int frameLines = max(irNormalFrameLines, s->get_reg(s, 0x380e, 0xFFFF));
+    IrExposure exposure = {};
+    int brightness = 0;
+    int steps = 0;
+    bool failed = false;
+    while (true) {
+        light = constrain(light, minLight, maxLight);
+        exposure = splitIrLight(light, normalLines, maxLines, deviceConfig.irMaxGain);
+        int previousFrameLines = frameLines;
+        frameLines = max(irNormalFrameLines, exposure.lines + NIGHT_EXPOSURE_MARGIN_LINES);
+        // The exposure has to fit the frame at every moment, so lengthen the frame first but shorten it last.
+        if (frameLines > previousFrameLines) {
+            failed |= s->set_reg(s, 0x380e, 0xFFFF, frameLines) < 0;
+        }
+        failed |= s->set_aec_value(s, exposure.lines) != 0;
+        if (frameLines <= previousFrameLines) {
+            failed |= s->set_reg(s, 0x380e, 0xFFFF, frameLines) < 0;
+        }
+        // Not set_agc_gain(), which only does whole numbers. The register is gain x 16.
+        failed |= s->set_reg(s, 0x350a, 0x3FF, constrain((int)(exposure.gain * 16), 16, 0x3FF)) < 0;
+
+        // The frame in progress finishes on the old settings, then two on the new ones.
+        delay((uint32_t)((previousFrameLines + 2 * frameLines) * lineMs) + 100);
+        brightness = s->get_reg(s, 0x56a1, 0xFF);
+        steps++;
+        if (failed || brightness < 0 || irBrightnessOk(brightness) || steps >= IR_METER_MAX_STEPS
+            || (brightness < IR_BRIGHTNESS_OK_MIN && light >= maxLight)
+            || (brightness > IR_BRIGHTNESS_OK_MAX && light <= minLight)) {
+            break;
+        }
+        light = nextIrLight(light, brightness);
+    }
+    irLastLight = failed ? 0 : light;
+    irJpegQuality = exposure.gain <= IR_LOW_NOISE_GAIN ? IR_JPEG_QUALITY : IR_JPEG_QUALITY_NOISY;
+    s->set_quality(s, irJpegQuality);
+    logf("IR metering: %d step(s) in %lu ms - exposure %.0f ms, gain %.1fx, brightness %d%s%s", steps, millis() - startedMs,
+         exposure.lines * lineMs, exposure.gain, brightness,
+         irBrightnessOk(brightness) ? "" : brightness < IR_BRIGHTNESS_OK_MIN ? " (too dark)" : " (too bright)",
+         failed ? " - SENSOR WRITE FAILED" : "");
 }
 
 // Back to normal for an unlit photo, when the camera has stayed on since a lit one (support mode).
@@ -5404,7 +5451,7 @@ void clearIrExposure(sensor_t *s)
     }
     s->set_reg(s, 0x380e, 0xFFFF, irNormalFrameLines);
     irNormalFrameLines = 0;
-    s->set_reg(s, 0x3a18, 0x3FF, DEFAULT_SENSOR_GAIN_CEILING);
+    s->set_gain_ctrl(s, 1);
     s->set_quality(s, CAPTURE_JPEG_QUALITY);
     s->set_aec2(s, 1);   // as initCamera() leaves it
     if (wantNightLongExposure()) {
@@ -5533,7 +5580,7 @@ bool prepareIrForCapture()
         return false;
     }
     if (sensor) {
-        applyIrExposure(sensor);
+        meterIrExposure(sensor);
     }
     delay(10);
     if (irDriver.fault()) {
@@ -5595,14 +5642,12 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
     logf("Free PSRAM before capture: %u bytes (largest block %u)",
          heap_caps_get_free_size(MALLOC_CAP_SPIRAM), heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
 
-    int jpegQuality = irNormalFrameLines != 0 ? IR_JPEG_QUALITY : CAPTURE_JPEG_QUALITY;
+    int jpegQuality = irNormalFrameLines != 0 ? irJpegQuality : CAPTURE_JPEG_QUALITY;
     int fallbackQuality = irNormalFrameLines != 0 ? IR_JPEG_QUALITY_FALLBACK : CAPTURE_JPEG_QUALITY_FALLBACK;
     uint32_t grabStartedMs = millis();
     camera_fb_t *frame = esp_camera_fb_get();
     if (irLit) {
-        // For tuning: gain near the limit means the scene wants more light; brightness is the
-        // sensor's own average, 0-255 (auto gain aims for roughly 50-59). Exposure is read back, to
-        // show the sensor really is using what applyIrExposure() asked for.
+        // Read back from the sensor, to show it really is using what meterIrExposure() asked for.
         sensor_t *sensor = esp_camera_sensor_get();
         if (sensor && sensor->id.PID == OV5640_PID) {
             logf("IR photo: grab took %lu ms, exposure %d of %d lines, gain %.1fx, average brightness %d", millis() - grabStartedMs,
