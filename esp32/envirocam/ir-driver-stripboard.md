@@ -236,6 +236,7 @@ Don't look into the lit LEDs up close: the light is strong even though it's near
 - `irExposureMultiplier` (1–4, default 3) lengthens the exposure of IR photos. More light, but more blur on anything moving.
 - `irMaxGain` (1–64, default 64) limits auto gain in IR photos. Lower it if they're too noisy.
 - The `IR photo:` log line gives the gain used and average brightness. Gain near the limit with low brightness means the scene needs more LEDs or a closer subject.
+- The first lit photo after a reset runs a 10 s check first and logs a line starting `IR check`: the brightness with the LEDs off and on, for each filter position. The LEDs should add clearly more in the night position. If they add more in the day position, swap the coil direction (`r` in the bench test). If they add hardly anything in either, something else is blocking IR, such as a coating on the lens.
 - The LEDs are lit only while a photo is being taken, and IR photos are greyscale.
 - The log records the board being found, each filter move, how long the LEDs were on, and any driver fault.
 

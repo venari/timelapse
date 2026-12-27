@@ -404,9 +404,14 @@ static const uint32_t MODEM_FAST_BAUDRATES[] = {460800, 230400};
 #define DEFAULT_IR_MAX_GAIN            64    // The sensor's maximum. Auto gain only uses what it needs
 #define DEFAULT_SENSOR_GAIN_CEILING    0xF8  // The driver's own setting, ~15.5x (register is gain x 16)
 // High gain means noise, and noise compresses badly: at CAPTURE_JPEG_QUALITY a dark frame already
-// came close to the driver's 960 KB buffer at the normal gain limit (914 KB, 2026-12-27).
-#define IR_JPEG_QUALITY                10
-#define IR_JPEG_QUALITY_FALLBACK       20
+// came close to the driver's 960 KB buffer at the normal gain limit (914 KB, 2026-12-27), and with
+// the raised limit most frames overflowed it at 10 and came out at 800-860 KB at 20.
+#define IR_JPEG_QUALITY                24
+#define IR_JPEG_QUALITY_FALLBACK       40
+// checkIrLightPath(): fixed gain, and how long to wait after each change - over three frames at the
+// ~0.55 s a normal night frame takes.
+#define IR_CHECK_GAIN                  16
+#define IR_CHECK_SETTLE_MS             2000
 
 IrDriver irDriver;
 // Where the filter was last put. It latches, so it stays there through deep sleep, and only needs
@@ -414,6 +419,8 @@ IrDriver irDriver;
 RTC_DATA_ATTR IrFilter irFilterPosition = IrFilter::Unknown;
 // The sensor's normal frame length (lines) while applyIrExposure() has it stretched, else 0.
 int irNormalFrameLines = 0;
+// checkIrLightPath() has run since the last reset (deep sleep aside).
+RTC_DATA_ATTR bool irLightPathChecked = false;
 
 RTC_DATA_ATTR int bootCount = 0;
 // Setup-AP windows still to open in this power cycle - see armSetupApWindows(). RTC memory, so it
@@ -5378,6 +5385,8 @@ void applyIrExposure(sensor_t *s)
 
     int failed = 0;
     failed |= s->set_exposure_ctrl(s, 0);
+    failed |= s->set_aec2(s, 0);   // on the OV5640 this is its automatic night mode, which changes the frame length itself
+    failed |= s->set_gain_ctrl(s, 1);
     failed |= s->set_reg(s, 0x380e, 0xFFFF, frameLines) < 0;   // before the exposure, which is limited to it
     failed |= s->set_aec_value(s, frameLines - NIGHT_EXPOSURE_MARGIN_LINES);
     failed |= s->set_reg(s, 0x3a18, 0x3FF, gainCeiling) < 0;
@@ -5396,11 +5405,60 @@ void clearIrExposure(sensor_t *s)
     irNormalFrameLines = 0;
     s->set_reg(s, 0x3a18, 0x3FF, DEFAULT_SENSOR_GAIN_CEILING);
     s->set_quality(s, CAPTURE_JPEG_QUALITY);
+    s->set_aec2(s, 1);   // as initCamera() leaves it
     if (wantNightLongExposure()) {
         setupCameraNightExposure(s);
     } else {
         s->set_exposure_ctrl(s, 1);
     }
+}
+
+// Measures how much LED light reaches the sensor with the filter in each position, at a fixed
+// exposure and gain, and logs the result. Tells apart a filter wired back to front (more light in
+// the day position), something else blocking IR such as a coated lens (hardly any in either), and
+// simply not enough light. Takes ~10 s, so once per reset, before the first lit photo. Uses the
+// sensor's own brightness average, so no frames are grabbed. Leaves the filter in the night position.
+void checkIrLightPath(sensor_t *s)
+{
+    if (irLightPathChecked || s->id.PID != OV5640_PID) {
+        return;
+    }
+    irLightPathChecked = true;
+    s->set_aec2(s, 0);
+    int lines = s->get_reg(s, 0x380e, 0xFFFF);
+    s->set_exposure_ctrl(s, 0);
+    s->set_aec_value(s, lines - NIGHT_EXPOSURE_MARGIN_LINES);
+    s->set_gain_ctrl(s, 0);
+    s->set_agc_gain(s, IR_CHECK_GAIN);
+
+    int brightness[2][2];   // [night position][LEDs on]
+    for (int night = 0; night < 2; night++) {
+        irFilterPosition = IrFilter::Unknown;   // always pulse it, wherever it's thought to be
+        ensureIrFilter(night ? IrFilter::Night : IrFilter::Day);
+        for (int lit = 0; lit < 2; lit++) {
+            if (lit ? !irDriver.ledsOn() : !irDriver.allOff()) {
+                logLine("IR check abandoned - IR board didn't respond");
+                irDriver.allOff();
+                return;
+            }
+            delay(IR_CHECK_SETTLE_MS);
+            brightness[night][lit] = s->get_reg(s, 0x56a1, 0xFF);
+        }
+    }
+    irDriver.allOff();
+
+    int fromLedsDay = brightness[0][1] - brightness[0][0];
+    int fromLedsNight = brightness[1][1] - brightness[1][0];
+    const char *verdict = "filter working";
+    if (fromLedsDay < 4 && fromLedsNight < 4) {
+        verdict = "hardly any LED light seen in either position - lens or sensor blocking IR, LEDs unlit, or nothing in range";
+    } else if (fromLedsDay > fromLedsNight * 3 / 2) {
+        verdict = "MORE light in the day position - filter looks wired back to front";
+    } else if (fromLedsNight <= fromLedsDay * 3 / 2) {
+        verdict = "little difference between positions - filter not moving, or not fitted in front of the sensor";
+    }
+    logf("IR check (brightness LEDs off/on): day position %d/%d, night position %d/%d - %s",
+         brightness[0][0], brightness[0][1], brightness[1][0], brightness[1][1], verdict);
 }
 
 // Puts the filter where this photo needs it, sets colour or greyscale to match, and lights the
@@ -5412,8 +5470,11 @@ bool prepareIrForCapture()
         return false;
     }
     bool night = wantIrNight();
-    ensureIrFilter(night ? IrFilter::Night : IrFilter::Day);
     sensor_t *sensor = esp_camera_sensor_get();
+    if (night && sensor) {
+        checkIrLightPath(sensor);
+    }
+    ensureIrFilter(night ? IrFilter::Night : IrFilter::Day);
     if (sensor) {
         sensor->set_special_effect(sensor, night ? 2 : 0);   // 2 = greyscale: IR light has no real colour, just a purple cast
     }
@@ -5499,10 +5560,12 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
     camera_fb_t *frame = esp_camera_fb_get();
     if (irLit) {
         // For tuning: gain near the limit means the scene wants more light; brightness is the
-        // sensor's own average, 0-255 (auto gain aims for roughly 40-48).
+        // sensor's own average, 0-255 (auto gain aims for roughly 50-59). Exposure is read back, to
+        // show the sensor really is using what applyIrExposure() asked for.
         sensor_t *sensor = esp_camera_sensor_get();
         if (sensor && sensor->id.PID == OV5640_PID) {
-            logf("IR photo: grab took %lu ms, gain %.1fx, average brightness %d", millis() - grabStartedMs,
+            logf("IR photo: grab took %lu ms, exposure %d of %d lines, gain %.1fx, average brightness %d", millis() - grabStartedMs,
+                 sensor->get_reg(sensor, 0x3500, 0x0FFFFF) >> 4, sensor->get_reg(sensor, 0x380e, 0xFFFF),
                  (sensor->get_reg(sensor, 0x350a, 0x3FF)) / 16.0f, sensor->get_reg(sensor, 0x56a1, 0xFF));
         }
     }
