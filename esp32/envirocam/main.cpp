@@ -395,11 +395,25 @@ static const uint32_t MODEM_FAST_BAUDRATES[] = {460800, 230400};
 // Frames discarded before a lit photo, if cameraWarmupFrames is lower. The driver's two buffers
 // (fb_count) can both hold frames from before the LEDs came on; the rest let auto gain settle.
 #define IR_MIN_WARMUP_FRAMES       4
+// Lit photos (OV5640 only) get a longer frame, so a longer exposure than setupCameraNightExposure()
+// can reach on its own, and a higher auto-gain limit - see applyIrExposure(). Both are in config.json.
+// Exposure is a multiple of the normal night exposure. The limit is what fits in the driver's 4 s
+// frame timeout, bearing in mind a grab can wait for most of one frame before getting the next.
+#define DEFAULT_IR_EXPOSURE_MULTIPLIER 3
+#define MAX_IR_EXPOSURE_MULTIPLIER     4
+#define DEFAULT_IR_MAX_GAIN            64    // The sensor's maximum. Auto gain only uses what it needs
+#define DEFAULT_SENSOR_GAIN_CEILING    0xF8  // The driver's own setting, ~15.5x (register is gain x 16)
+// High gain means noise, and noise compresses badly: at CAPTURE_JPEG_QUALITY a dark frame already
+// came close to the driver's 960 KB buffer at the normal gain limit (914 KB, 2026-12-27).
+#define IR_JPEG_QUALITY                10
+#define IR_JPEG_QUALITY_FALLBACK       20
 
 IrDriver irDriver;
 // Where the filter was last put. It latches, so it stays there through deep sleep, and only needs
 // moving on a change. RTC memory: any other reset makes it Unknown, and the next photo moves it.
 RTC_DATA_ATTR IrFilter irFilterPosition = IrFilter::Unknown;
+// The sensor's normal frame length (lines) while applyIrExposure() has it stretched, else 0.
+int irNormalFrameLines = 0;
 
 RTC_DATA_ATTR int bootCount = 0;
 // Setup-AP windows still to open in this power cycle - see armSetupApWindows(). RTC memory, so it
@@ -537,6 +551,8 @@ struct DeviceConfig {
     bool enableLongExposureAtNight = DEFAULT_ENABLE_LONG_EXPOSURE_AT_NIGHT;
     uint32_t longExposureXclkHz = DEFAULT_LONG_EXPOSURE_XCLK_HZ;
     String irMode = DEFAULT_IR_MODE;   // "auto" / "off" / "night" - see DEFAULT_IR_MODE
+    uint8_t irExposureMultiplier = DEFAULT_IR_EXPOSURE_MULTIPLIER;   // 1 to MAX_IR_EXPOSURE_MULTIPLIER
+    uint8_t irMaxGain = DEFAULT_IR_MAX_GAIN;                         // 1 to 64
 
     // What sensor is actually fitted - "OV5640" or "OV2640". Set from on-the-fly PID detection
     // every boot (see setup()), which is authoritative whenever it recognises the sensor; this
@@ -1463,6 +1479,9 @@ void applyConfigFields(JsonVariantConst fields, DeviceConfig &config)
     config.cameraWarmupFrames = fields["cameraWarmupFrames"] | config.cameraWarmupFrames;
     config.enableLongExposureAtNight = fields["enableLongExposureAtNight"] | config.enableLongExposureAtNight;
     config.longExposureXclkHz = fields["longExposureXclkHz"] | config.longExposureXclkHz;
+    config.irExposureMultiplier = constrain(fields["irExposureMultiplier"] | (int)config.irExposureMultiplier,
+                                            1, MAX_IR_EXPOSURE_MULTIPLIER);
+    config.irMaxGain = constrain(fields["irMaxGain"] | (int)config.irMaxGain, 1, 64);
     if (!fields["irMode"].isNull()) {
         String irMode = fields["irMode"].as<String>();
         if (irMode == "auto" || irMode == "off" || irMode == "night") {
@@ -1542,6 +1561,8 @@ void writeDeviceConfig(const DeviceConfig &config)
     doc["enableLongExposureAtNight"] = config.enableLongExposureAtNight;
     doc["longExposureXclkHz"] = config.longExposureXclkHz;
     doc["irMode"] = config.irMode;
+    doc["irExposureMultiplier"] = config.irExposureMultiplier;
+    doc["irMaxGain"] = config.irMaxGain;
     doc["wifiEnabled"] = config.wifiEnabled;
     doc["cellularEnabled"] = config.cellularEnabled;
 
@@ -1646,7 +1667,9 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
         newConfig.cameraWarmupFrames != config.cameraWarmupFrames ||
         newConfig.enableLongExposureAtNight != config.enableLongExposureAtNight ||
         newConfig.longExposureXclkHz != config.longExposureXclkHz ||
-        newConfig.irMode != config.irMode
+        newConfig.irMode != config.irMode ||
+        newConfig.irExposureMultiplier != config.irExposureMultiplier ||
+        newConfig.irMaxGain != config.irMaxGain
 ) {
         config = newConfig;
         writeDeviceConfig(config);
@@ -5119,6 +5142,8 @@ bool initCamera(bool nightLongExposure)
         return false;
     }
 
+    irNormalFrameLines = 0;   // init rewrites the frame length
+
     sensor_t *s = esp_camera_sensor_get();
     // initial sensors are flipped vertically and colors are a bit saturated
     if (s->id.PID == OV3660_PID) {
@@ -5330,6 +5355,54 @@ bool wantIrNight()
            && isNightForExposure(time(nullptr), deviceConfig.geoLat, deviceConfig.geoLon, IR_NIGHT_SUN_ALTITUDE_DEG);
 }
 
+// Stretches the sensor's frame (blank lines after the picture) and pins the exposure to it, and
+// raises the auto-gain limit. Undone by clearIrExposure().
+void applyIrExposure(sensor_t *s)
+{
+    if (s->id.PID != OV5640_PID) {
+        return;
+    }
+    if (irNormalFrameLines == 0) {
+        int lines = s->get_reg(s, 0x380e, 0xFFFF);
+        if (lines <= 0) {
+            logLine("Couldn't read the sensor's frame length - IR photo keeps the normal exposure");
+            return;
+        }
+        irNormalFrameLines = lines;
+    }
+    // If the camera was started on the faster daytime clock (setup hotspot before the clock was set,
+    // or irMode "night" in daylight), add lines to make up the same exposure time.
+    float clockRatio = max(1.0f, (float)s->xclk_freq_hz / (float)max((uint32_t)1000000, deviceConfig.longExposureXclkHz));
+    int frameLines = min(65535, (int)(irNormalFrameLines * deviceConfig.irExposureMultiplier * clockRatio));
+    int gainCeiling = min(0x3FF, deviceConfig.irMaxGain * 16);
+
+    int failed = 0;
+    failed |= s->set_exposure_ctrl(s, 0);
+    failed |= s->set_reg(s, 0x380e, 0xFFFF, frameLines) < 0;   // before the exposure, which is limited to it
+    failed |= s->set_aec_value(s, frameLines - NIGHT_EXPOSURE_MARGIN_LINES);
+    failed |= s->set_reg(s, 0x3a18, 0x3FF, gainCeiling) < 0;
+    failed |= s->set_quality(s, IR_JPEG_QUALITY);
+    logf("IR exposure: %d lines (normal %d) at xclk=%d Hz, gain limit %ux%s", frameLines, irNormalFrameLines,
+         s->xclk_freq_hz, (unsigned)deviceConfig.irMaxGain, failed ? " - SENSOR WRITE FAILED" : "");
+}
+
+// Back to normal for an unlit photo, when the camera has stayed on since a lit one (support mode).
+void clearIrExposure(sensor_t *s)
+{
+    if (irNormalFrameLines == 0) {
+        return;
+    }
+    s->set_reg(s, 0x380e, 0xFFFF, irNormalFrameLines);
+    irNormalFrameLines = 0;
+    s->set_reg(s, 0x3a18, 0x3FF, DEFAULT_SENSOR_GAIN_CEILING);
+    s->set_quality(s, CAPTURE_JPEG_QUALITY);
+    if (wantNightLongExposure()) {
+        setupCameraNightExposure(s);
+    } else {
+        s->set_exposure_ctrl(s, 1);
+    }
+}
+
 // Puts the filter where this photo needs it, sets colour or greyscale to match, and lights the
 // LEDs at night. Returns whether they're lit - the caller switches them off once it has its frame.
 // Decided per photo rather than at initCamera(), so support mode follows dusk and dawn too.
@@ -5345,11 +5418,20 @@ bool prepareIrForCapture()
         sensor->set_special_effect(sensor, night ? 2 : 0);   // 2 = greyscale: IR light has no real colour, just a purple cast
     }
     if (!night) {
+        if (sensor) {
+            clearIrExposure(sensor);
+        }
         return false;
     }
     if (!irDriver.ledsOn()) {
         logLine("IR LEDs failed to switch on (I2C)");
+        if (sensor) {
+            clearIrExposure(sensor);
+        }
         return false;
+    }
+    if (sensor) {
+        applyIrExposure(sensor);
     }
     delay(10);
     if (irDriver.fault()) {
@@ -5411,7 +5493,19 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
     logf("Free PSRAM before capture: %u bytes (largest block %u)",
          heap_caps_get_free_size(MALLOC_CAP_SPIRAM), heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
 
+    int jpegQuality = irNormalFrameLines != 0 ? IR_JPEG_QUALITY : CAPTURE_JPEG_QUALITY;
+    int fallbackQuality = irNormalFrameLines != 0 ? IR_JPEG_QUALITY_FALLBACK : CAPTURE_JPEG_QUALITY_FALLBACK;
+    uint32_t grabStartedMs = millis();
     camera_fb_t *frame = esp_camera_fb_get();
+    if (irLit) {
+        // For tuning: gain near the limit means the scene wants more light; brightness is the
+        // sensor's own average, 0-255 (auto gain aims for roughly 40-48).
+        sensor_t *sensor = esp_camera_sensor_get();
+        if (sensor && sensor->id.PID == OV5640_PID) {
+            logf("IR photo: grab took %lu ms, gain %.1fx, average brightness %d", millis() - grabStartedMs,
+                 (sensor->get_reg(sensor, 0x350a, 0x3FF)) / 16.0f, sensor->get_reg(sensor, 0x56a1, 0xFF));
+        }
+    }
     if (!frame) {
         // Most likely cause (by far, going by esp32 2's day-fail/night-OK pattern) is a JPEG too
         // big for the driver's fixed buffer - see CAPTURE_JPEG_QUALITY_FALLBACK. Retrying at the
@@ -5420,8 +5514,8 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
         sensor_t *sensor = esp_camera_sensor_get();
         if (sensor) {
             logf("First capture attempt failed, retrying at JPEG quality %d (was %d) in case the frame overflowed the buffer...",
-                 CAPTURE_JPEG_QUALITY_FALLBACK, CAPTURE_JPEG_QUALITY);
-            sensor->set_quality(sensor, CAPTURE_JPEG_QUALITY_FALLBACK);
+                 fallbackQuality, jpegQuality);
+            sensor->set_quality(sensor, fallbackQuality);
             for (int attempt = 1; attempt <= CAPTURE_FALLBACK_ATTEMPTS && !frame; attempt++) {
                 frame = esp_camera_fb_get();
                 if (frame) {
@@ -5430,13 +5524,13 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
             }
             // Back to full quality for the next shot - support mode keeps the camera initialised
             // across many captures (see captureIfDueDuringUpload()), so this would otherwise stick.
-            sensor->set_quality(sensor, CAPTURE_JPEG_QUALITY);
+            sensor->set_quality(sensor, jpegQuality);
         } else {
             logLine("First capture attempt failed, retrying once...");
             frame = esp_camera_fb_get();
         }
     } else {
-        logf("Captured at JPEG quality %d (%u bytes)", CAPTURE_JPEG_QUALITY, frame->len);
+        logf("Captured at JPEG quality %d (%u bytes)", jpegQuality, frame->len);
     }
 
     // Before the SD write, which can take seconds

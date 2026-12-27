@@ -233,6 +233,9 @@ Don't look into the lit LEDs up close: the light is strong even though it's near
 
 - The board is detected on every boot; units without one behave as before.
 - `irMode` in the SD card's `config.json`: `auto` (default) uses IR once the sun is 6° below the horizon, `off` never does, and `night` always does, for testing in daylight.
+- `irExposureMultiplier` (1–4, default 3) lengthens the exposure of IR photos. More light, but more blur on anything moving.
+- `irMaxGain` (1–64, default 64) limits auto gain in IR photos. Lower it if they're too noisy.
+- The `IR photo:` log line gives the gain used and average brightness. Gain near the limit with low brightness means the scene needs more LEDs or a closer subject.
 - The LEDs are lit only while a photo is being taken, and IR photos are greyscale.
 - The log records the board being found, each filter move, how long the LEDs were on, and any driver fault.
 
