@@ -412,6 +412,7 @@ static const uint32_t MODEM_FAST_BAUDRATES[] = {460800, 230400};
 // ~0.55 s a normal night frame takes.
 #define IR_CHECK_GAIN                  16
 #define IR_CHECK_SETTLE_MS             2000
+#define IR_CHECK_CLEAR_DIFFERENCE      20    // brightness (0-255) the LEDs must add before a reversed filter is corrected
 
 IrDriver irDriver;
 // Where the filter was last put. It latches, so it stays there through deep sleep, and only needs
@@ -5413,11 +5414,50 @@ void clearIrExposure(sensor_t *s)
     }
 }
 
+struct IrLightReading {
+    int brightness[2][2];   // [night position][LEDs on], 0-255
+    int fromLeds(int night) const { return brightness[night][1] - brightness[night][0]; }
+};
+
+// The measuring half of checkIrLightPath(): brightness with the LEDs off and on, in the day position
+// then the night one. False if the IR board stopped responding.
+bool measureIrLight(sensor_t *s, IrLightReading &reading)
+{
+    for (int night = 0; night < 2; night++) {
+        irFilterPosition = IrFilter::Unknown;   // always pulse it, wherever it's thought to be
+        ensureIrFilter(night ? IrFilter::Night : IrFilter::Day);
+        for (int lit = 0; lit < 2; lit++) {
+            if (irFilterPosition == IrFilter::Unknown || (lit ? !irDriver.ledsOn() : !irDriver.allOff())) {
+                logLine("IR check abandoned - IR board didn't respond");
+                irDriver.allOff();
+                return false;
+            }
+            delay(IR_CHECK_SETTLE_MS);
+            reading.brightness[night][lit] = s->get_reg(s, 0x56a1, 0xFF);
+        }
+    }
+    irDriver.allOff();
+    logf("IR check (brightness LEDs off/on): day position %d/%d, night position %d/%d",
+         reading.brightness[0][0], reading.brightness[0][1], reading.brightness[1][0], reading.brightness[1][1]);
+    return true;
+}
+
+// Whether the LEDs show up far better in one position than the other - far enough to act on.
+bool irClearlyBetter(int fromLeds, int fromLedsOther)
+{
+    return fromLeds >= IR_CHECK_CLEAR_DIFFERENCE && fromLeds >= 3 * max(fromLedsOther, 1);
+}
+
 // Measures how much LED light reaches the sensor with the filter in each position, at a fixed
 // exposure and gain, and logs the result. Tells apart a filter wired back to front (more light in
 // the day position), something else blocking IR such as a coated lens (hardly any in either), and
 // simply not enough light. Takes ~10 s, so once per reset, before the first lit photo. Uses the
 // sensor's own brightness average, so no frames are grabbed. Leaves the filter in the night position.
+//
+// A clearly reversed filter is corrected here, by swapping the saved coil direction, so a unit
+// wired the wrong way round needs no visit. The swap is only kept if measuring again agrees - a
+// passing headlight could fake one reading. Wires swapped back later are corrected the same way,
+// after the power cycle that takes.
 void checkIrLightPath(sensor_t *s)
 {
     if (irLightPathChecked || s->id.PID != OV5640_PID) {
@@ -5431,34 +5471,35 @@ void checkIrLightPath(sensor_t *s)
     s->set_gain_ctrl(s, 0);
     s->set_agc_gain(s, IR_CHECK_GAIN);
 
-    int brightness[2][2];   // [night position][LEDs on]
-    for (int night = 0; night < 2; night++) {
-        irFilterPosition = IrFilter::Unknown;   // always pulse it, wherever it's thought to be
-        ensureIrFilter(night ? IrFilter::Night : IrFilter::Day);
-        for (int lit = 0; lit < 2; lit++) {
-            if (lit ? !irDriver.ledsOn() : !irDriver.allOff()) {
-                logLine("IR check abandoned - IR board didn't respond");
-                irDriver.allOff();
-                return;
-            }
-            delay(IR_CHECK_SETTLE_MS);
-            brightness[night][lit] = s->get_reg(s, 0x56a1, 0xFF);
-        }
+    IrLightReading reading;
+    if (!measureIrLight(s, reading)) {
+        return;
     }
-    irDriver.allOff();
+    int day = reading.fromLeds(0);
+    int night = reading.fromLeds(1);
 
-    int fromLedsDay = brightness[0][1] - brightness[0][0];
-    int fromLedsNight = brightness[1][1] - brightness[1][0];
-    const char *verdict = "filter working";
-    if (fromLedsDay < 4 && fromLedsNight < 4) {
-        verdict = "hardly any LED light seen in either position - lens or sensor blocking IR, LEDs unlit, or nothing in range";
-    } else if (fromLedsDay > fromLedsNight * 3 / 2) {
-        verdict = "MORE light in the day position - filter looks wired back to front";
-    } else if (fromLedsNight <= fromLedsDay * 3 / 2) {
-        verdict = "little difference between positions - filter not moving, or not fitted in front of the sensor";
+    if (irClearlyBetter(day, night)) {
+        bool original = irDriver.reversed();
+        logLine("IR check: filter is back to front - swapping the coil direction and measuring again");
+        bool saved = irDriver.setReversed(!original);
+        IrLightReading again;
+        if (measureIrLight(s, again) && irClearlyBetter(again.fromLeds(1), again.fromLeds(0))) {
+            logf("IR check: confirmed - coil direction is now %s%s", irDriver.reversed() ? "reversed" : "normal",
+                 saved ? " (saved)" : ", but it could NOT BE SAVED");
+        } else {
+            irDriver.setReversed(original);
+            irFilterPosition = IrFilter::Unknown;
+            logLine("IR check: second measurement didn't agree - coil direction put back");
+        }
+    } else if (day < 4 && night < 4) {
+        logLine("IR check: hardly any LED light seen in either position - lens or sensor blocking IR, LEDs unlit, "
+                "or nothing in range");
+    } else if (night > day * 3 / 2) {
+        logLine("IR check: filter working");
+    } else {
+        logLine("IR check: no clear difference between positions - filter not moving, not in front of the sensor, "
+                "or the light changed during the check");
     }
-    logf("IR check (brightness LEDs off/on): day position %d/%d, night position %d/%d - %s",
-         brightness[0][0], brightness[0][1], brightness[1][0], brightness[1][1], verdict);
 }
 
 // Puts the filter where this photo needs it, sets colour or greyscale to match, and lights the

@@ -34,9 +34,11 @@ public:
     bool fault();
 
     // Coil direction, kept in NVS because it belongs to this unit's wiring: survives reflashing
-    // and SD card swaps, but not a full flash erase. Set with the bench test.
+    // and SD card swaps, but not a full flash erase. Set with the bench test, or by the
+    // firmware itself when it measures the filter to be back to front (checkIrLightPath() in main.cpp).
+    // False if it couldn't be saved - it still applies until the next boot.
     bool reversed() const { return _reversed; }
-    void setReversed(bool reversed);
+    bool setReversed(bool reversed);
 
 private:
     bool write(uint8_t reg, uint8_t value);

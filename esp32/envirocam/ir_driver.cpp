@@ -64,13 +64,16 @@ bool IrDriver::begin(TwoWire &wire)
     return true;
 }
 
-void IrDriver::setReversed(bool reversed)
+bool IrDriver::setReversed(bool reversed)
 {
     _reversed = reversed;
     Preferences prefs;
-    prefs.begin(PREFS_NAMESPACE, false);
-    prefs.putBool(PREFS_REVERSED, reversed);
+    if (!prefs.begin(PREFS_NAMESPACE, false)) {
+        return false;
+    }
+    bool saved = prefs.putBool(PREFS_REVERSED, reversed) > 0;
     prefs.end();
+    return saved;
 }
 
 bool IrDriver::moveFilter(IrFilter position)
