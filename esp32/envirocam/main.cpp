@@ -42,6 +42,7 @@
 
 #include "utilities.h"
 #include "secrets.h"
+#include "ir_driver.h"
 
 // FIRMWARE_VERSION / FIRMWARE_BOARD, generated each build by scripts/firmware_version.py (see
 // platformio.ini's extra_scripts). The fallbacks only apply to a build that skipped the script.
@@ -382,6 +383,24 @@ extern "C" bool verifyRollbackLater()
 // has confirmed the modem answers AT there.
 static const uint32_t MODEM_FAST_BAUDRATES[] = {460800, 230400};
 
+// IR night kit (IR-cut filter + IR LEDs - see ir_driver.h and ir-driver-stripboard.md). Detected on
+// the I2C bus each boot; everything about it is skipped on a unit without the board.
+//
+// DeviceConfig::irMode: "auto" lights the LEDs and moves the filter aside once the sun is below
+// IR_NIGHT_SUN_ALTITUDE_DEG; "off" never does; "night" always does (for testing in daylight).
+#define DEFAULT_IR_MODE            "auto"
+// End of civil twilight, not sunset (which is when long exposure starts): there's still plenty of
+// light for a colour photo in between, and a lit photo is always greyscale.
+#define IR_NIGHT_SUN_ALTITUDE_DEG  (-6.0)
+// Frames discarded before a lit photo, if cameraWarmupFrames is lower. The driver's two buffers
+// (fb_count) can both hold frames from before the LEDs came on; the rest let auto gain settle.
+#define IR_MIN_WARMUP_FRAMES       4
+
+IrDriver irDriver;
+// Where the filter was last put. It latches, so it stays there through deep sleep, and only needs
+// moving on a change. RTC memory: any other reset makes it Unknown, and the next photo moves it.
+RTC_DATA_ATTR IrFilter irFilterPosition = IrFilter::Unknown;
+
 RTC_DATA_ATTR int bootCount = 0;
 // Setup-AP windows still to open in this power cycle - see armSetupApWindows(). RTC memory, so it
 // survives deep sleep but is re-initialised (to 0) by any other reset.
@@ -517,6 +536,7 @@ struct DeviceConfig {
     // no equivalent lever - see setupCameraNightExposure()'s comment).
     bool enableLongExposureAtNight = DEFAULT_ENABLE_LONG_EXPOSURE_AT_NIGHT;
     uint32_t longExposureXclkHz = DEFAULT_LONG_EXPOSURE_XCLK_HZ;
+    String irMode = DEFAULT_IR_MODE;   // "auto" / "off" / "night" - see DEFAULT_IR_MODE
 
     // What sensor is actually fitted - "OV5640" or "OV2640". Set from on-the-fly PID detection
     // every boot (see setup()), which is authoritative whenever it recognises the sensor; this
@@ -1125,6 +1145,7 @@ void runWakeCycle();
 // runSetupApWindow() further down.
 void runSetupApWindow();
 bool initCamera(bool nightLongExposure);
+void ensureIrFilter(IrFilter wanted);
 bool wantNightLongExposure();
 void setupCameraNightExposure(sensor_t *s);
 void maybeRunSetupApWindow();
@@ -1442,6 +1463,12 @@ void applyConfigFields(JsonVariantConst fields, DeviceConfig &config)
     config.cameraWarmupFrames = fields["cameraWarmupFrames"] | config.cameraWarmupFrames;
     config.enableLongExposureAtNight = fields["enableLongExposureAtNight"] | config.enableLongExposureAtNight;
     config.longExposureXclkHz = fields["longExposureXclkHz"] | config.longExposureXclkHz;
+    if (!fields["irMode"].isNull()) {
+        String irMode = fields["irMode"].as<String>();
+        if (irMode == "auto" || irMode == "off" || irMode == "night") {
+            config.irMode = irMode;
+        }
+    }
     if (!fields["apiUrl"].isNull()) {
         String apiUrl = fields["apiUrl"].as<String>();
         if (apiUrl.length() > 0) {
@@ -1514,6 +1541,7 @@ void writeDeviceConfig(const DeviceConfig &config)
     doc["cameraWarmupFrames"] = config.cameraWarmupFrames;
     doc["enableLongExposureAtNight"] = config.enableLongExposureAtNight;
     doc["longExposureXclkHz"] = config.longExposureXclkHz;
+    doc["irMode"] = config.irMode;
     doc["wifiEnabled"] = config.wifiEnabled;
     doc["cellularEnabled"] = config.cellularEnabled;
 
@@ -1617,7 +1645,8 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
         newConfig.geoIntervalS !=config.geoIntervalS ||
         newConfig.cameraWarmupFrames != config.cameraWarmupFrames ||
         newConfig.enableLongExposureAtNight != config.enableLongExposureAtNight ||
-        newConfig.longExposureXclkHz != config.longExposureXclkHz
+        newConfig.longExposureXclkHz != config.longExposureXclkHz ||
+        newConfig.irMode != config.irMode
 ) {
         config = newConfig;
         writeDeviceConfig(config);
@@ -3458,6 +3487,7 @@ constexpr double J1970 = 2440588.0;
 constexpr double J2000 = 2451545.0;
 constexpr double OBLIQUITY = RAD * 23.4397;   // Earth's axial tilt
 constexpr double J0 = 0.0009;
+constexpr double SUNSET_ALTITUDE_DEG = -0.833;   // standard sunrise/sunset angle - accounts for atmospheric refraction + solar radius
 
 double toDays(time_t utc)
 {
@@ -3493,8 +3523,10 @@ double hourAngle(double h, double phi, double d)
 
 // Sunrise/sunset (UTC) for the solar day containing `dayUTC` - pass any instant within the UTC
 // calendar day you want (this file always passes local noon-ish of that day, see below, to stay
-// well clear of the edges).
-void sunriseSunset(time_t dayUTC, double latDeg, double lonDeg, time_t &sunriseOut, time_t &sunsetOut)
+// well clear of the edges). sunAltitudeDeg is the sun height that counts as rising/setting:
+// SUNSET_ALTITUDE_DEG for the real thing, lower for the ends of twilight (-6 = civil).
+void sunriseSunset(time_t dayUTC, double latDeg, double lonDeg, time_t &sunriseOut, time_t &sunsetOut,
+                   double sunAltitudeDeg)
 {
     double lw = RAD * -lonDeg;
     double phi = RAD * latDeg;
@@ -3506,7 +3538,7 @@ void sunriseSunset(time_t dayUTC, double latDeg, double lonDeg, time_t &sunriseO
     double dec = declination(l);
     double jNoon = solarTransitJ(ds, m, l);
 
-    double h0 = -0.833 * RAD;   // standard sunrise/sunset angle - accounts for atmospheric refraction + solar radius
+    double h0 = sunAltitudeDeg * RAD;
     double w0 = hourAngle(h0, phi, dec);
     double a0 = approxTransit(w0, lw, n);
     double jSet = solarTransitJ(a0, m, l);
@@ -3534,7 +3566,11 @@ void sunriseSunset(time_t dayUTC, double latDeg, double lonDeg, time_t &sunriseO
 // Checks yesterday/today/tomorrow's UTC-calendar-day sunset/sunrise (not just "today's") so a
 // local sunset/sunrise landing on a different UTC calendar date than `nowUTC` itself - as it does
 // for most of the day, this far from UTC - still gets caught correctly.
-bool isNightForExposure(time_t nowUTC, double latDeg, double lonDeg)
+//
+// sunAltitudeDeg: a lower angle than sunset's narrows "night" to exclude twilight - see
+// IR_NIGHT_SUN_ALTITUDE_DEG.
+bool isNightForExposure(time_t nowUTC, double latDeg, double lonDeg,
+                        double sunAltitudeDeg = SunCalc::SUNSET_ALTITUDE_DEG)
 {
     if (latDeg == 0 && lonDeg == 0) {
         latDeg = DEFAULT_LAT;
@@ -3545,9 +3581,9 @@ bool isNightForExposure(time_t nowUTC, double latDeg, double lonDeg)
     time_t sunriseYesterday, sunsetYesterday;
     time_t sunriseToday, sunsetToday;
     time_t sunriseTomorrow, sunsetTomorrow;
-    SunCalc::sunriseSunset(todayNoonUTC - 86400, latDeg, lonDeg, sunriseYesterday, sunsetYesterday);
-    SunCalc::sunriseSunset(todayNoonUTC, latDeg, lonDeg, sunriseToday, sunsetToday);
-    SunCalc::sunriseSunset(todayNoonUTC + 86400, latDeg, lonDeg, sunriseTomorrow, sunsetTomorrow);
+    SunCalc::sunriseSunset(todayNoonUTC - 86400, latDeg, lonDeg, sunriseYesterday, sunsetYesterday, sunAltitudeDeg);
+    SunCalc::sunriseSunset(todayNoonUTC, latDeg, lonDeg, sunriseToday, sunsetToday, sunAltitudeDeg);
+    SunCalc::sunriseSunset(todayNoonUTC + 86400, latDeg, lonDeg, sunriseTomorrow, sunsetTomorrow, sunAltitudeDeg);
 
     if (nowUTC >= sunsetYesterday && nowUTC < sunriseToday) return true;
     if (nowUTC >= sunsetToday && nowUTC < sunriseTomorrow) return true;
@@ -4853,6 +4889,12 @@ void setup()
     ++bootCount;
     logLine("Boot number: " + String(bootCount));
 
+    // Before anything that could put the board to sleep (the battery check below): the IR board
+    // keeps its outputs through an ESP32 reset, so a crash or brownout mid-photo leaves the LEDs
+    // lit until begin() switches them off.
+    Wire.begin(BOARD_SDA_PIN, BOARD_SCL_PIN);
+    irDriver.begin(Wire);
+
 
 #ifdef ENABLE_BATTERY_MON
     int tryCount = 4;
@@ -4993,6 +5035,7 @@ void maybeRunSetupApWindow()
     if (!initCamera(wantNightLongExposure())) {
         logLine("Camera init failed - setup AP window opening without a live view");
     }
+    ensureIrFilter(IrFilter::Day);   // True colours in the live view (the LEDs stay off for it)
     runSetupApWindow();
 
     // Same teardown loop() does after every wake - must happen before connectWiFiAndSyncTime()
@@ -5004,6 +5047,17 @@ void maybeRunSetupApWindow()
 
     // Got all the way through - this attempt didn't crash, so it doesn't count against the budget.
     writeSetupApAttempts(0);
+}
+
+// Moves the IR-cut filter if it isn't already where it's wanted. No-op without an IR board.
+void ensureIrFilter(IrFilter wanted)
+{
+    if (!irDriver.present() || irFilterPosition == wanted) {
+        return;
+    }
+    bool moved = irDriver.moveFilter(wanted);
+    irFilterPosition = moved ? wanted : IrFilter::Unknown;   // Unknown = try again next time
+    logf("IR-cut filter to %s: %s", wanted == IrFilter::Night ? "night" : "day", moved ? "ok" : "FAILED (I2C)");
 }
 
 // See the comment at runWakeCycle()'s initCamera() call.
@@ -5261,6 +5315,49 @@ bool writeJpegToSd(const String &filename, const uint8_t *buf, size_t len)
     return false;
 }
 
+// Whether the next photo should be lit by the IR LEDs - see DEFAULT_IR_MODE. "auto" stays on
+// daytime settings while the clock is unset, since there's no telling whether it's dark.
+bool wantIrNight()
+{
+    if (!irDriver.present() || deviceConfig.irMode == "off") {
+        return false;
+    }
+    if (deviceConfig.irMode == "night") {
+        return true;
+    }
+    struct tm unused;
+    return localTimeIfSynced(&unused)
+           && isNightForExposure(time(nullptr), deviceConfig.geoLat, deviceConfig.geoLon, IR_NIGHT_SUN_ALTITUDE_DEG);
+}
+
+// Puts the filter where this photo needs it, sets colour or greyscale to match, and lights the
+// LEDs at night. Returns whether they're lit - the caller switches them off once it has its frame.
+// Decided per photo rather than at initCamera(), so support mode follows dusk and dawn too.
+bool prepareIrForCapture()
+{
+    if (!irDriver.present()) {
+        return false;
+    }
+    bool night = wantIrNight();
+    ensureIrFilter(night ? IrFilter::Night : IrFilter::Day);
+    sensor_t *sensor = esp_camera_sensor_get();
+    if (sensor) {
+        sensor->set_special_effect(sensor, night ? 2 : 0);   // 2 = greyscale: IR light has no real colour, just a purple cast
+    }
+    if (!night) {
+        return false;
+    }
+    if (!irDriver.ledsOn()) {
+        logLine("IR LEDs failed to switch on (I2C)");
+        return false;
+    }
+    delay(10);
+    if (irDriver.fault()) {
+        logLine("IR driver reports a fault with the LEDs on (over-current, over-temperature or low supply)");
+    }
+    return true;
+}
+
 // scheduled: false for an ad-hoc capture (see adhocRequestPending) - it leaves the capture
 // schedule (lastCaptureSlotUtc / nextCaptureDueMs) alone. saved: set to whether the JPEG made it
 // onto the SD card.
@@ -5275,7 +5372,13 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
     // capture, not just once at first boot. Grab and discard a few before keeping one, so the
     // saved image reflects the sensor's settled AEC/AWB state rather than whatever it started at.
     // Tunable via deviceConfig.cameraWarmupFrames (config.json / API) without a reflash.
-    for (uint8_t i = 0; i < deviceConfig.cameraWarmupFrames; i++) {
+    bool irLit = prepareIrForCapture();
+    uint32_t irLitAtMs = millis();
+    uint8_t warmupFrames = deviceConfig.cameraWarmupFrames;
+    if (irLit && warmupFrames < IR_MIN_WARMUP_FRAMES) {
+        warmupFrames = IR_MIN_WARMUP_FRAMES;
+    }
+    for (uint8_t i = 0; i < warmupFrames; i++) {
         camera_fb_t *warmupFrame = esp_camera_fb_get();
         if (warmupFrame) {
             esp_camera_fb_return(warmupFrame);
@@ -5334,6 +5437,12 @@ DatedPath capturePhoto(TelemetryCounts &counts, bool scheduled, bool *saved)
         }
     } else {
         logf("Captured at JPEG quality %d (%u bytes)", CAPTURE_JPEG_QUALITY, frame->len);
+    }
+
+    // Before the SD write, which can take seconds
+    if (irLit) {
+        bool off = irDriver.allOff();
+        logf("IR LEDs %s after %lu ms", off ? "off" : "FAILED to switch off", millis() - irLitAtMs);
     }
 
     if (frame) {
@@ -6182,6 +6291,9 @@ void runWakeCycle()
     // reset happens before app code runs, so this is the only trace of *why* such a reset
     // happened - bootCount (RTC_DATA_ATTR) just tells us one occurred, via dropping back down.
     logf("Reset reason: %s", resetReasonName(esp_reset_reason()));
+    if (irDriver.present()) {
+        logf("IR board found (coil direction %s)", irDriver.reversed() ? "reversed" : "normal");
+    }
 
     // Right after logging *that* a reset happened, and before anything else runs that could
     // itself panic - see checkAndLogCoreDump()'s comment for why a PANIC reset reason above
@@ -7291,6 +7403,11 @@ void runSetupApWindow()
 
 void loop()
 {
+    // Nothing should be on by now, but the IR board would hold it right through deep sleep.
+    if (irDriver.present() && !irDriver.allOff()) {
+        logLine("IR board didn't respond when switching everything off!");
+    }
+
     logLine("Disable camera");
     esp_camera_deinit();
 

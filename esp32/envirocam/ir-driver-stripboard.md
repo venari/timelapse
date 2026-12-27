@@ -184,6 +184,26 @@ The pins are not assigned in order on purpose: this mapping lets the expander's 
 | G15 – G20 … J15 – J20 | Open on every row |
 | D28 – D15 | A few ohms or less, through F1 |
 
+## Bench test
+
+`bench/ir_bench.cpp` is a serial menu that drives this board on its own, with no camera, SD card or network needed. Do the meter checks first.
+
+1. With J2 (battery), the coil and the LEDs unplugged, connect Qwiic only and run `pio run -e ir-bench -t upload -t monitor`. The scan should list `0x20` and `0x28`.
+2. Power off, connect J2 and the coil, and start again. Press `n` then `d`: the filter should click across and back. Look through the lens mount: the **day** position has the tinted or reflective filter in front of the sensor. If they're the wrong way round, press `r`. That's saved in the LilyGo's flash, and the normal firmware uses it too.
+3. Press `c` to cycle the filter 10 times. It should move every time, and the coil should stay cool.
+4. Power off, connect the LED board and start again. Press `l`. Expect `fault: no` and only a small battery drop. Measure across a few of the LED resistors: 1.6–2.8 V across 82 Ω means 20–34 mA. The LEDs switch off after 30 s, or with `o`. A phone's front camera usually shows them glowing.
+5. Press `l`, then press the LilyGo's reset button. The LEDs should go out as it restarts.
+6. Flash the normal firmware again: `pio run -e T-SIM7670G-S3-Standard -t upload`.
+
+Don't look into the lit LEDs up close: the light is strong even though it's nearly or completely invisible.
+
+## In the normal firmware
+
+- The board is detected on every boot; units without one behave as before.
+- `irMode` in the SD card's `config.json`: `auto` (default) uses IR once the sun is 6° below the horizon, `off` never does, and `night` always does, for testing in daylight.
+- The LEDs are lit only while a photo is being taken, and IR photos are greyscale.
+- The log records the board being found, each filter move, how long the LEDs were on, and any driver fault.
+
 ## Before you solder
 
 > **Check the breakout's pin order.** It was taken from Adafruit's published Eagle board file: VM, GND, FLT, BIN1, BIN2, SLP, AIN2, AIN1 down one side; BOUT1, BOUT2, AOUT2, AOUT1 on the other. Adafruit updated the silkscreen in December 2022 and says the electrical function did not change. Hold your breakout against this layout anyway and confirm the labels before soldering the header.
