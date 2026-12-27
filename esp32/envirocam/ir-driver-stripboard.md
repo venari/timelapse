@@ -184,11 +184,43 @@ The pins are not assigned in order on purpose: this mapping lets the expander's 
 | G15 – G20 … J15 – J20 | Open on every row |
 | D28 – D15 | A few ohms or less, through F1 |
 
+## Connecting to the LilyGo
+
+### Which Qwiic socket
+
+The LilyGo has two sockets that look the same. Use the **I2C** one.
+
+| Socket | Pins | Use for this board? |
+|---|---|---|
+| I2C | SDA = GPIO 3, SCL = GPIO 2 | Yes. The firmware uses these pins, shared with the camera power chip. |
+| UART | TX = GPIO 43, RX = GPIO 44 | No. The firmware doesn't look here, and the socket has no I2C pull-ups. |
+
+If the labels aren't clear, plug into one socket with J2 disconnected and run the bench test scan. `0x28` is on the LilyGo itself, so it always shows; `0x20` only shows when this board is in the I2C socket. Power off before swapping sockets. Before the first plug-in, check with a meter that the socket's 3.3 V and GND line up with the lead's red and black wires.
+
+Pins are from LilyGo's `QWIIC_I2C_Scan` and `QWIIC_UART_loopback` examples for the Standard series.
+
+### Power
+
+The board needs two supplies:
+
+| Supply | Connects at | Powers |
+|---|---|---|
+| 3.3 V | J1 (Qwiic) | MCP23008 only |
+| VBAT | J2, through F1 | DRV8833 VM: the coil and LEDs |
+
+- **Don't run the coil and LEDs from 3.3 V.** Ten LEDs at 82 Ω draw about 230–340 mA, and that rail also feeds the ESP32.
+- **Don't run the MCP23008 from VBAT.** On a full 4.2 V battery it needs about 3.4 V to read a high, and the I2C lines are at 3.3 V.
+- **Check J2's polarity with a meter before plugging in.** VM has no reverse-polarity protection.
+- **Take VBAT from the battery**, or from a LilyGo pin measured as raw battery voltage. Don't use the solar or USB 5 V input.
+- **Keep the J2 lead short.** F1 is on this board, so it doesn't protect the lead.
+- **Fit the battery for coil and LED tests.** With USB alone the scan works, but VBAT may not be powered.
+- VBAT can stay connected: the firmware puts the DRV8833 to sleep between photos. Confirm the sleep current with a meter on the J2 lead.
+
 ## Bench test
 
 `bench/ir_bench.cpp` is a serial menu that drives this board on its own, with no camera, SD card or network needed. Do the meter checks first.
 
-1. With J2 (battery), the coil and the LEDs unplugged, connect Qwiic only and run `pio run -e ir-bench -t upload -t monitor`. The scan should list `0x20` and `0x28`.
+1. With J2 (battery), the coil and the LEDs unplugged, connect Qwiic only (the I2C socket, see above) and run `pio run -e ir-bench -t upload -t monitor`. The scan should list `0x20` and `0x28`.
 2. Power off, connect J2 and the coil, and start again. Press `n` then `d`: the filter should click across and back. Look through the lens mount: the **day** position has the tinted or reflective filter in front of the sensor. If they're the wrong way round, press `r`. That's saved in the LilyGo's flash, and the normal firmware uses it too.
 3. Press `c` to cycle the filter 10 times. It should move every time, and the coil should stay cool.
 4. Power off, connect the LED board and start again. Press `l`. Expect `fault: no` and only a small battery drop. Measure across a few of the LED resistors: 1.6–2.8 V across 82 Ω means 20–34 mA. The LEDs switch off after 30 s, or with `o`. A phone's front camera usually shows them glowing.
