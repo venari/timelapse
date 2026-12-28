@@ -184,6 +184,62 @@ The pins are not assigned in order on purpose: this mapping lets the expander's 
 | G15 – G20 … J15 – J20 | Open on every row |
 | D28 – D15 | A few ohms or less, through F1 |
 
+## Connecting to the LilyGo
+
+### Which Qwiic socket
+
+The LilyGo has two sockets that look the same. Use the **I2C** one.
+
+| Socket | Pins | Use for this board? |
+|---|---|---|
+| I2C | SDA = GPIO 3, SCL = GPIO 2 | Yes. The firmware uses these pins, shared with the camera power chip. |
+| UART | TX = GPIO 43, RX = GPIO 44 | No. The firmware doesn't look here, and the socket has no I2C pull-ups. |
+
+If the labels aren't clear, plug into one socket with J2 disconnected and run the bench test scan. `0x28` is on the LilyGo itself, so it always shows; `0x20` only shows when this board is in the I2C socket. Power off before swapping sockets. Before the first plug-in, check with a meter that the socket's 3.3 V and GND line up with the lead's red and black wires.
+
+Pins are from LilyGo's `QWIIC_I2C_Scan` and `QWIIC_UART_loopback` examples for the Standard series.
+
+### Power
+
+The board needs two supplies:
+
+| Supply | Connects at | Powers |
+|---|---|---|
+| 3.3 V | J1 (Qwiic) | MCP23008 only |
+| VBAT | J2, through F1 | DRV8833 VM: the coil and LEDs |
+
+- **Don't run the coil and LEDs from 3.3 V.** Ten LEDs at 82 Ω draw about 230–340 mA, and that rail also feeds the ESP32.
+- **Don't run the MCP23008 from VBAT.** On a full 4.2 V battery it needs about 3.4 V to read a high, and the I2C lines are at 3.3 V.
+- **Check J2's polarity with a meter before plugging in.** VM has no reverse-polarity protection.
+- **Take VBAT from the battery**, or from a LilyGo pin measured as raw battery voltage. Don't use the solar or USB 5 V input.
+- **Keep the J2 lead short.** F1 is on this board, so it doesn't protect the lead.
+- **Fit the battery for coil and LED tests.** With USB alone the scan works, but VBAT may not be powered.
+- VBAT can stay connected: the firmware puts the DRV8833 to sleep between photos. Confirm the sleep current with a meter on the J2 lead.
+
+## Bench test
+
+`bench/ir_bench.cpp` is a serial menu that drives this board on its own, with no camera, SD card or network needed. Do the meter checks first.
+
+1. With J2 (battery), the coil and the LEDs unplugged, connect Qwiic only (the I2C socket, see above) and run `pio run -e ir-bench -t upload -t monitor`. The scan should list `0x20` and `0x28`.
+2. Power off, connect J2 and the coil, and start again. Press `n` then `d`: the filter should click across and back. Look through the lens mount: the **day** position has the tinted or reflective filter in front of the sensor. If they're the wrong way round, press `r`. That's saved in the LilyGo's flash, and the normal firmware uses it too.
+3. Press `c` to cycle the filter 10 times. It should move every time, and the coil should stay cool.
+4. Power off, connect the LED board and start again. Press `l`. Expect `fault: no` and only a small battery drop. Measure across a few of the LED resistors: 1.6–2.8 V across 82 Ω means 20–34 mA. The LEDs switch off after 30 s, or with `o`. A phone's front camera usually shows them glowing.
+5. Press `l`, then press the LilyGo's reset button. The LEDs should go out as it restarts.
+6. Flash the normal firmware again: `pio run -e T-SIM7670G-S3-Standard -t upload`.
+
+Don't look into the lit LEDs up close: the light is strong even though it's nearly or completely invisible.
+
+## In the normal firmware
+
+- The board is detected on every boot; units without one behave as before.
+- `irMode` in the SD card's `config.json`: `auto` (default) uses IR once the sun is 6° below the horizon, `off` never does, and `night` always does, for testing in daylight.
+- Each lit photo is metered: the camera adjusts exposure and gain with the LEDs on until the brightness is right, and logs a line starting `IR metering`. `(too dark)` means it reached its limits, so the scene needs more LEDs or a closer subject.
+- `irExposureMultiplier` (1–4, default 3) is the longest exposure metering may use. Lower it if moving things blur too much.
+- `irMaxGain` (1–64, default 64) is the highest gain metering may use. Lower it if dark scenes are too noisy.
+- The first lit photo after a reset runs a 10 s check first and logs a line starting `IR check`: the brightness with the LEDs off and on, for each filter position. The LEDs should add clearly more in the night position. If they clearly add more in the day position, the filter is back to front: the firmware swaps the coil direction itself, measures again to confirm, and saves it. It can only do this at night, so check daytime colours after an install. If they add hardly anything in either, something else is blocking IR, such as a coating on the lens.
+- The LEDs are lit only while a photo is being taken, and IR photos are greyscale.
+- The log records the board being found, each filter move, how long the LEDs were on, and any driver fault.
+
 ## Before you solder
 
 > **Check the breakout's pin order.** It was taken from Adafruit's published Eagle board file: VM, GND, FLT, BIN1, BIN2, SLP, AIN2, AIN1 down one side; BOUT1, BOUT2, AOUT2, AOUT1 on the other. Adafruit updated the silkscreen in December 2022 and says the electrical function did not change. Hold your breakout against this layout anyway and confirm the labels before soldering the header.
