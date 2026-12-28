@@ -436,6 +436,8 @@ uint32_t irLitAtMs = 0;                // when the LEDs came on for the current 
 RTC_DATA_ATTR float irLastLight = 0;
 // checkIrLightPath() has run since the last reset (deep sleep aside).
 RTC_DATA_ATTR bool irLightPathChecked = false;
+// Its result, for the setup page and the website - see irStatusText().
+RTC_DATA_ATTR char irLastCheck[128] = "";
 
 RTC_DATA_ATTR int bootCount = 0;
 // Setup-AP windows still to open in this power cycle - see armSetupApWindows(). RTC memory, so it
@@ -573,6 +575,10 @@ struct DeviceConfig {
     bool enableLongExposureAtNight = DEFAULT_ENABLE_LONG_EXPOSURE_AT_NIGHT;
     uint32_t longExposureXclkHz = DEFAULT_LONG_EXPOSURE_XCLK_HZ;
     String irMode = DEFAULT_IR_MODE;   // "auto" / "off" / "night" - see DEFAULT_IR_MODE
+    // Which way round the filter coil is wired: "auto" (worked out by checkIrLightPath(), and changeable
+    // on the setup page), or "normal"/"reversed" to fix it from the website - see applyIrFilterDirection().
+    String irFilterDirection = "auto";
+    bool irColour = false;   // leave IR photos in (false) colour instead of greyscale
     uint8_t irExposureMultiplier = DEFAULT_IR_EXPOSURE_MULTIPLIER;   // 1 to MAX_IR_EXPOSURE_MULTIPLIER
     uint8_t irMaxGain = DEFAULT_IR_MAX_GAIN;                         // 1 to 64
 
@@ -1184,6 +1190,8 @@ void runWakeCycle();
 void runSetupApWindow();
 bool initCamera(bool nightLongExposure);
 void ensureIrFilter(IrFilter wanted);
+bool setIrFilterReversed(bool reversed);
+void applyIrFilterDirection();
 bool wantNightLongExposure();
 void setupCameraNightExposure(sensor_t *s);
 void maybeRunSetupApWindow();
@@ -1522,6 +1530,13 @@ void applyConfigFields(JsonVariantConst fields, DeviceConfig &config)
             config.irMode = irMode;
         }
     }
+    config.irColour = fields["irColour"] | config.irColour;
+    if (!fields["irFilterDirection"].isNull()) {
+        String direction = fields["irFilterDirection"].as<String>();
+        if (direction == "auto" || direction == "normal" || direction == "reversed") {
+            config.irFilterDirection = direction;
+        }
+    }
     if (!fields["apiUrl"].isNull()) {
         String apiUrl = fields["apiUrl"].as<String>();
         if (apiUrl.length() > 0) {
@@ -1595,6 +1610,8 @@ void writeDeviceConfig(const DeviceConfig &config)
     doc["enableLongExposureAtNight"] = config.enableLongExposureAtNight;
     doc["longExposureXclkHz"] = config.longExposureXclkHz;
     doc["irMode"] = config.irMode;
+    doc["irFilterDirection"] = config.irFilterDirection;
+    doc["irColour"] = config.irColour;
     doc["irExposureMultiplier"] = config.irExposureMultiplier;
     doc["irMaxGain"] = config.irMaxGain;
     doc["wifiEnabled"] = config.wifiEnabled;
@@ -1702,6 +1719,8 @@ void applyDeviceConfigFromApiResponse(const String &responseBody, DeviceConfig &
         newConfig.enableLongExposureAtNight != config.enableLongExposureAtNight ||
         newConfig.longExposureXclkHz != config.longExposureXclkHz ||
         newConfig.irMode != config.irMode ||
+        newConfig.irFilterDirection != config.irFilterDirection ||
+        newConfig.irColour != config.irColour ||
         newConfig.irExposureMultiplier != config.irExposureMultiplier ||
         newConfig.irMaxGain != config.irMaxGain
 ) {
@@ -2625,10 +2644,18 @@ int readHttpResponse(ApiConnection &conn, Client &client, String &responseBody)
     return statusCode;
 }
 
+// One line on the IR board for the setup page and the website. Plain ASCII, as it's sent as a header.
+String irStatusText()
+{
+    return String("filter wiring ") + (irDriver.reversed() ? "reversed" : "normal") + "; "
+           + (irLastCheck[0] ? String(irLastCheck) : String("not checked since the last restart"));
+}
+
 // Sent on every API request so the server knows what each board runs (Device.FirmwareVersion).
 String firmwareHeaders()
 {
-    return "X-Firmware-Version: " FIRMWARE_VERSION "\r\nX-Firmware-Board: " FIRMWARE_BOARD "\r\n";
+    return "X-Firmware-Version: " FIRMWARE_VERSION "\r\nX-Firmware-Board: " FIRMWARE_BOARD "\r\n"
+           "X-IR-Status: " + (irDriver.present() ? irStatusText() : String("none")) + "\r\n";
 }
 
 // extraHeaders: complete "Name: value\r\n" lines, e.g. the device secret (see deviceSecretHeader()).
@@ -5106,10 +5133,37 @@ void maybeRunSetupApWindow()
     writeSetupApAttempts(0);
 }
 
+// Changes the coil direction, after which the filter's position means the opposite and the light check
+// is worth repeating.
+bool setIrFilterReversed(bool reversed)
+{
+    irFilterPosition = IrFilter::Unknown;
+    irLightPathChecked = false;
+    irLastCheck[0] = '\0';
+    return irDriver.setReversed(reversed);
+}
+
+// Puts a direction fixed on the website into effect - see DeviceConfig::irFilterDirection.
+void applyIrFilterDirection()
+{
+    if (deviceConfig.irFilterDirection == "auto") {
+        return;
+    }
+    bool wanted = deviceConfig.irFilterDirection == "reversed";
+    if (irDriver.reversed() != wanted) {
+        bool saved = setIrFilterReversed(wanted);
+        logf("IR filter direction set to %s by the server%s", deviceConfig.irFilterDirection.c_str(), saved ? "" : " - could NOT BE SAVED");
+    }
+}
+
 // Moves the IR-cut filter if it isn't already where it's wanted. No-op without an IR board.
 void ensureIrFilter(IrFilter wanted)
 {
-    if (!irDriver.present() || irFilterPosition == wanted) {
+    if (!irDriver.present()) {
+        return;
+    }
+    applyIrFilterDirection();
+    if (irFilterPosition == wanted) {
         return;
     }
     bool moved = irDriver.moveFilter(wanted);
@@ -5546,28 +5600,31 @@ void checkIrLightPath(sensor_t *s)
     int day = reading.fromLeds(0);
     int night = reading.fromLeds(1);
 
-    if (irClearlyBetter(day, night)) {
+    const char *verdict;
+    if (irClearlyBetter(day, night) && deviceConfig.irFilterDirection != "auto") {
+        verdict = "filter is BACK TO FRONT, but its direction is fixed on the website";
+    } else if (irClearlyBetter(day, night)) {
         bool original = irDriver.reversed();
         logLine("IR check: filter is back to front - swapping the coil direction and measuring again");
         bool saved = irDriver.setReversed(!original);
         IrLightReading again;
         if (measureIrLight(s, again) && irClearlyBetter(again.fromLeds(1), again.fromLeds(0))) {
-            logf("IR check: confirmed - coil direction is now %s%s", irDriver.reversed() ? "reversed" : "normal",
-                 saved ? " (saved)" : ", but it could NOT BE SAVED");
+            verdict = saved ? "filter was back to front, corrected" : "filter was back to front, corrected but NOT SAVED";
+            reading = again;
         } else {
             irDriver.setReversed(original);
             irFilterPosition = IrFilter::Unknown;
-            logLine("IR check: second measurement didn't agree - coil direction put back");
+            verdict = "filter looked back to front, but a second measurement disagreed";
         }
     } else if (day < 4 && night < 4) {
-        logLine("IR check: hardly any LED light seen in either position - lens or sensor blocking IR, LEDs unlit, "
-                "or nothing in range");
+        verdict = "hardly any LED light seen (nothing in range, LEDs unlit, or IR blocked)";
     } else if (night > day * 3 / 2) {
-        logLine("IR check: filter working");
+        verdict = "filter working";
     } else {
-        logLine("IR check: no clear difference between positions - filter not moving, not in front of the sensor, "
-                "or the light changed during the check");
+        verdict = "no clear difference between filter positions";
     }
+    snprintf(irLastCheck, sizeof(irLastCheck), "%s (LED light: day %d, night %d)", verdict, reading.fromLeds(0), reading.fromLeds(1));
+    logf("IR check: %s", irLastCheck);
 }
 
 // Puts the filter where this photo needs it, sets colour or greyscale to match, and lights the
@@ -5585,7 +5642,8 @@ bool prepareIrForCapture()
     }
     ensureIrFilter(night ? IrFilter::Night : IrFilter::Day);
     if (sensor) {
-        sensor->set_special_effect(sensor, night ? 2 : 0);   // 2 = greyscale: IR light has no real colour, just a purple cast
+        // 2 = greyscale: IR light has no real colour, just a purple cast
+        sensor->set_special_effect(sensor, night && !deviceConfig.irColour ? 2 : 0);
     }
     if (!night) {
         if (sensor) {
@@ -6978,6 +7036,22 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "if(!confirm('Close the setup hotspot? It will not come back until the camera is powered off and on (or reset).'))return;"
             "post('/close',null,'closeResult');};</script>";
 
+    // Infrared - see startIrTest() and the "/irswap" handler. Up here to be next to the live view.
+    if (irDriver.present()) {
+        html += "<p>Infrared: " + htmlEscape(irStatusText()) + "<br>"
+                "<button id=\"irTest\" style=\"font-size:1em\">Test IR (30 s)</button> "
+                "<button id=\"irOff\" style=\"font-size:1em\">IR off</button> "
+                "<button id=\"irSwap\" style=\"font-size:1em\">Swap day/night</button> <span id=\"irResult\"></span><br>"
+                "<small>The test shows where the LEDs point and any glare from the window, not how bright night photos "
+                "will be. Don't look into the LEDs up close. Swap day/night if normal daylight colours look pink or purple "
+                "above, or the test view is dark.</small></p>";
+        html += "<script>document.getElementById('irTest').onclick=function(){"
+                "var b=new URLSearchParams();b.append('on','1');post('/irtest',b,'irResult');};"
+                "document.getElementById('irOff').onclick=function(){"
+                "var b=new URLSearchParams();b.append('on','0');post('/irtest',b,'irResult');};"
+                "document.getElementById('irSwap').onclick=function(){post('/irswap',null,'irResult');};</script>";
+    }
+
     // Lets the installer set the clock from their phone (see the "/settime" handler in
     // runSetupApWindow()) - the only way to get a real time onto a unit with no WiFi/LTE/GPS
     // reach. Date.now() is UTC epoch ms whatever the phone's own timezone, matching the device
@@ -7048,6 +7122,17 @@ String buildStatusHtml(uint32_t windowRemainingS)
     // Server-managed settings - see the "/settings" handler. Unlike the uplink flags below these
     // ARE in the API's Device row, so a local edit only lasts until the next successful sync,
     // when the server's values come back and win (see applyDeviceConfigFromApiResponse()).
+    String irModeSelect;
+    if (irDriver.present()) {
+        irModeSelect = "<label>Infrared: <select id=\"setIr\" style=\"font-size:1em\">";
+        for (const auto &option : {std::make_pair("auto", "At night"), std::make_pair("off", "Off"),
+                                   std::make_pair("night", "Always (testing)")}) {
+            irModeSelect += String("<option value=\"") + option.first + "\"" + (deviceConfig.irMode == option.first ? " selected" : "") +
+                            ">" + option.second + "</option>";
+        }
+        irModeSelect += "</select></label><br><label><input type=\"checkbox\" id=\"setIrColour\"" + String(deviceConfig.irColour ? " checked" : "") +
+                        "> Keep infrared photos in colour (false colours, not greyscale)</label><br>";
+    }
     html += "<p>Settings <small>(the server's values replace these at the next successful sync)</small><br>"
             "<label>Camera interval (s): <input id=\"setCam\" type=\"number\" min=\"10\" max=\"86400\" style=\"font-size:1em;width:7em\" value=\"" +
             String(deviceConfig.cameraIntervalS) + "\"></label> <small id=\"setCamH\"></small><br>"
@@ -7056,7 +7141,8 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "<label>Config check interval (s, 0 = off): <input id=\"setCfg\" type=\"number\" min=\"0\" max=\"86400\" style=\"font-size:1em;width:7em\" value=\"" +
             String(deviceConfig.configCheckIntervalS) + "\"></label> <small id=\"setCfgH\"></small><br>"
             "<label><input type=\"checkbox\" id=\"setSupport\"" + String(deviceConfig.supportMode ? " checked" : "") +
-            "> Support mode (stay awake, sync every cycle - drains the battery)</label><br>"
+            "> Support mode (stay awake, sync every cycle - drains the battery)</label><br>" +
+            irModeSelect +
             "<label>API URL:<br><input id=\"setApi\" style=\"font-size:1em;width:100%;max-width:22em\" value=\"" +
             htmlEscape(deviceConfig.apiUrl) + "\"></label><br>"
             "<button id=\"setSave\" style=\"font-size:1em\">Save settings</button> <span id=\"setResult\"></span></p>";
@@ -7071,6 +7157,7 @@ String buildStatusHtml(uint32_t windowRemainingS)
             "b.append('configCheckIntervalS',document.getElementById('setCfg').value);"
             "b.append('supportMode',document.getElementById('setSupport').checked?'1':'0');"
             "b.append('apiUrl',document.getElementById('setApi').value.trim());"
+            "var ir=document.getElementById('setIr');if(ir){b.append('irMode',ir.value);b.append('irColour',document.getElementById('setIrColour').checked?'1':'0');}"
             "post('/settings',b,'setResult');};</script>";
 
     // Uplink on/off - see DeviceConfig::wifiEnabled and the "/uplinks" handler. Both off is
@@ -7230,6 +7317,67 @@ void setupScanCollect(int n, bool latest)
         }
     }
     WiFi.scanDelete();
+}
+
+// The setup page's "Test IR": the live view as the camera sees it at night - filter aside, LEDs lit,
+// greyscale (unless irColour) - to aim the LEDs and spot glare off the enclosure window. Uses the sensor's own auto
+// exposure rather than meterIrExposure(), which is far too slow for a live view, so it shows aim and
+// evenness, not how bright a night photo will be. Always ends by itself after IR_TEST_MAX_MS.
+#define IR_TEST_MAX_MS 30000
+bool irTestOn = false;
+uint32_t irTestStartedMs = 0;
+int irTestSavedExposure = -1;   // the manual exposure to put back (raw register), -1 = was automatic
+
+void stopIrTest()
+{
+    if (!irTestOn) {
+        return;
+    }
+    irTestOn = false;
+    if (!irDriver.allOff()) {
+        logLine("IR test: LEDs FAILED to switch off");
+    }
+    sensor_t *sensor = esp_camera_sensor_get();
+    if (sensor) {
+        sensor->set_special_effect(sensor, 0);
+        if (irTestSavedExposure >= 0) {
+            sensor->set_exposure_ctrl(sensor, 0);
+            sensor->set_reg(sensor, 0x3500, 0x0FFFFF, irTestSavedExposure);
+            if (sensor->get_reg(sensor, 0x3500, 0x0FFFFF) != irTestSavedExposure) {
+                logLine("IR test: couldn't put the night exposure back - this boot's photo may be too dark or bright");
+            }
+        }
+    }
+    ensureIrFilter(IrFilter::Day);
+    logLine("IR test off");
+}
+
+// Returns what to tell the installer. Starting again while it's on restarts the 30 s.
+String startIrTest()
+{
+    ensureIrFilter(IrFilter::Night);   // switches the LEDs off if it has to move
+    if (!irDriver.ledsOn()) {
+        irDriver.allOff();
+        return "Failed - the IR board didn't respond";
+    }
+    irTestStartedMs = millis();
+    if (!irTestOn) {
+        irTestOn = true;
+        irTestSavedExposure = -1;
+        sensor_t *sensor = esp_camera_sensor_get();
+        if (sensor) {
+            sensor->set_special_effect(sensor, deviceConfig.irColour ? 0 : 2);
+            // Manual if the camera was started for a night photo - see setupCameraNightExposure().
+            if (!sensor->status.aec && sensor->id.PID == OV5640_PID) {
+                irTestSavedExposure = sensor->get_reg(sensor, 0x3500, 0x0FFFFF);
+                sensor->set_exposure_ctrl(sensor, 1);
+            }
+        }
+    }
+    delay(10);
+    bool fault = irDriver.fault();
+    logf("IR test on%s", fault ? " - driver reports a FAULT" : "");
+    return fault ? "LEDs on, but the driver reports a fault - check the LED wiring" : "LEDs on for 30 s";
 }
 
 // A temporary local WiFi hotspot + the status page above - entirely offline, no cellular or
@@ -7524,16 +7672,56 @@ void runSetupApWindow()
             server.send(400, "text/plain", "API URL must start with https:// (or http://) and include a host");
             return;
         }
+        String irMode = server.arg("irMode");   // only sent when there's an IR board
+        if (server.hasArg("irMode") && irMode != "auto" && irMode != "off" && irMode != "night") {
+            server.send(400, "text/plain", "Unknown infrared setting");
+            return;
+        }
         deviceConfig.cameraIntervalS = (uint32_t)cameraIntervalS;
         deviceConfig.autoSyncPeriodS = (uint32_t)autoSyncPeriodS;
         deviceConfig.configCheckIntervalS = (uint32_t)configCheckIntervalS;
         deviceConfig.supportMode = server.arg("supportMode") == "1";
         deviceConfig.apiUrl = apiUrl;
+        if (server.hasArg("irMode")) {
+            deviceConfig.irMode = irMode;
+            deviceConfig.irColour = server.arg("irColour") == "1";
+        }
         writeDeviceConfig(deviceConfig);
-        logf("Settings set from setup AP: cameraIntervalS=%u autoSyncPeriodS=%u configCheckIntervalS=%u supportMode=%d apiUrl=%s",
+        logf("Settings set from setup AP: cameraIntervalS=%u autoSyncPeriodS=%u configCheckIntervalS=%u supportMode=%d apiUrl=%s irMode=%s",
              (unsigned)deviceConfig.cameraIntervalS, (unsigned)deviceConfig.autoSyncPeriodS, (unsigned)deviceConfig.configCheckIntervalS,
-             (int)deviceConfig.supportMode, deviceConfig.apiUrl.c_str());
+             (int)deviceConfig.supportMode, deviceConfig.apiUrl.c_str(), deviceConfig.irMode.c_str());
         server.send(200, "text/plain", "Saved - the server's values will replace these at the next successful sync");
+    });
+    // See buildStatusHtml()'s infrared section, which is only there when an IR board is.
+    server.on("/irtest", HTTP_POST, [&server]() {
+        if (!irDriver.present()) {
+            server.send(409, "text/plain", "No IR board found");
+        } else if (server.arg("on") == "1") {
+            server.send(200, "text/plain", startIrTest());
+        } else {
+            stopIrTest();
+            server.send(200, "text/plain", "LEDs off");
+        }
+    });
+    server.on("/irswap", HTTP_POST, [&server]() {
+        if (!irDriver.present()) {
+            server.send(409, "text/plain", "No IR board found");
+            return;
+        }
+        if (deviceConfig.irFilterDirection != "auto") {
+            server.send(409, "text/plain", "Not changed - the direction is fixed as \"" + deviceConfig.irFilterDirection +
+                        "\" on the website. Set it to Auto there first.");
+            return;
+        }
+        bool saved = setIrFilterReversed(!irDriver.reversed());
+        logf("IR filter direction swapped from setup AP: now %s%s", irDriver.reversed() ? "reversed" : "normal", saved ? "" : " - NOT SAVED");
+        if (irTestOn) {
+            startIrTest();   // moving the filter switches the LEDs off
+        } else {
+            ensureIrFilter(IrFilter::Day);
+        }
+        server.send(200, "text/plain", String("Swapped - filter wiring is now \"") + (irDriver.reversed() ? "reversed" : "normal") +
+                    (saved ? "\"" : "\", but it could not be saved"));
     });
     server.on("/uplinks", HTTP_POST, [&server]() {
         if (!server.hasArg("wifi") || !server.hasArg("cellular")) {
@@ -7578,6 +7766,9 @@ void runSetupApWindow()
 
     while (millis() - start < SETUP_AP_WINDOW_MS) {
         server.handleClient();
+        if (irTestOn && millis() - irTestStartedMs >= IR_TEST_MAX_MS) {
+            stopIrTest();
+        }
         if (closeRequested) {
             delay(500);   // let the reply reach the phone before the AP goes
             break;
@@ -7600,6 +7791,7 @@ void runSetupApWindow()
     // (see loop()) has an uptimeSeconds that already covers this window.)
 
     server.close();
+    stopIrTest();
 #if SETUP_AP_ENABLE_BLE_ADVERTISING
     // Unregistered before touching BLE/WiFi teardown mainly so softAPdisconnect() below (which
     // forcibly drops any connected station, firing one last STADISCONNECTED) doesn't set

@@ -68,6 +68,15 @@ public class DeviceUpdateService
             }
         }
 
+        if (request.IrMode != null && !Device.IrModes.Contains(request.IrMode))
+        {
+            result.Errors["IrMode"] = "Infrared must be one of: " + string.Join(", ", Device.IrModes);
+        }
+        if (request.IrFilterDirection != null && !Device.IrFilterDirections.Contains(request.IrFilterDirection))
+        {
+            result.Errors["IrFilterDirection"] = "Filter direction must be one of: " + string.Join(", ", Device.IrFilterDirections);
+        }
+
         if (result.Errors.Count > 0)
         {
             return result;
@@ -103,6 +112,9 @@ public class DeviceUpdateService
         device.Vflip = request.Vflip;
         device.EnableLongExposureAtNight = request.EnableLongExposureAtNight;
         device.LongExposureXclkHz = request.LongExposureXclkHz;
+        device.IrMode = request.IrMode ?? device.IrMode;
+        device.IrFilterDirection = request.IrFilterDirection ?? device.IrFilterDirection;
+        device.IrColour = request.IrColour ?? device.IrColour;
         device.GeoIntervalS = request.GeoIntervalS;
         device.AutoSyncPeriodS = request.AutoSyncPeriodS;
         device.ConfigCheckIntervalS = request.ConfigCheckIntervalS;

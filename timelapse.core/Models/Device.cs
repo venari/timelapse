@@ -51,6 +51,26 @@ public class Device
     public bool EnableLongExposureAtNight {get; set;} = true;
     public int LongExposureXclkHz {get; set;} = 8000000;
 
+    // Infrared night photos, for boards fitted with the IR-cut filter + IR LED board (see
+    // esp32/envirocam/ir-driver-stripboard.md); boards without one ignore both.
+    // IrMode: "auto" (lit at night), "off", or "night" (always - for testing in daylight).
+    // IrFilterDirection: which way round the filter's coil is wired. "auto" leaves it to the board,
+    // which measures it on its first night photo after a restart and corrects itself; "normal" or
+    // "reversed" fixes it, for a scene the board can't measure (nothing in range of the LEDs).
+    public static readonly string[] IrModes = { "auto", "off", "night" };
+    public static readonly string[] IrFilterDirections = { "auto", "normal", "reversed" };
+    public string IrMode {get; set;} = "auto";
+    public string IrFilterDirection {get; set;} = "auto";
+    // Leave IR photos in (false) colour instead of making them greyscale.
+    public bool IrColour {get; set;} = false;
+    // What the board reports about its IR board, in the X-IR-Status header: whether one is fitted
+    // (null = not reported, i.e. older firmware), and a line on its wiring and last check. Not sent
+    // back to the board.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool? IrBoardFitted {get; set;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? IrStatus {get; set;}
+
     // How often (in seconds) the device checks GPS position (see updateGeoLocationIfDue() in
     // the .ino) and how often it reconnects to WiFi to sync its clock and upload its backlog
     // (see the needsSync check in setup()) - both pushed down the same way as CameraIntervalS

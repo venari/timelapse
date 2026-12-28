@@ -39,6 +39,13 @@ export interface Device {
   vflip?: boolean;
   enableLongExposureAtNight?: boolean;
   longExposureXclkHz?: number;
+  // Infrared night photos - see Device.IrMode in timelapse.core. irBoardFitted/irStatus are what
+  // the board reports (null = firmware from before it reported this).
+  irMode?: IrMode;
+  irFilterDirection?: IrFilterDirection;
+  irColour?: boolean;
+  irBoardFitted?: boolean | null;
+  irStatus?: string | null;
   geoIntervalS?: number;
   autoSyncPeriodS?: number;
   configCheckIntervalS?: number;
@@ -348,6 +355,9 @@ export interface DeviceUpdateRequest {
   vflip: boolean;
   enableLongExposureAtNight: boolean;
   longExposureXclkHz: number;
+  irMode?: IrMode;
+  irFilterDirection?: IrFilterDirection;
+  irColour?: boolean;
   geoIntervalS: number;
   autoSyncPeriodS: number;
   configCheckIntervalS: number;
@@ -361,6 +371,9 @@ export interface DeviceUpdateRequest {
   // null/undefined = unchanged, 0 = no update, otherwise a Firmware id.
   targetFirmwareId?: number | null;
 }
+
+export type IrMode = 'auto' | 'off' | 'night';
+export type IrFilterDirection = 'auto' | 'normal' | 'reversed';
 
 export interface DeviceRef {
   id: number;

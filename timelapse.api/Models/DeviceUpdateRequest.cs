@@ -27,6 +27,10 @@ namespace timelapse.api{
         public bool Vflip {get; set;}
         public bool EnableLongExposureAtNight {get; set;}
         public int LongExposureXclkHz {get; set;}
+        // See Device.IrMode. Null leaves them unchanged.
+        public string? IrMode {get; set;}
+        public string? IrFilterDirection {get; set;}
+        public bool? IrColour {get; set;}
         public int GeoIntervalS {get; set;}
         public int AutoSyncPeriodS {get; set;}
         public int ConfigCheckIntervalS {get; set;}

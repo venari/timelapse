@@ -438,6 +438,28 @@ namespace timelapse.api.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("hibernate_mode");
 
+                    b.Property<bool?>("IrBoardFitted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("ir_board_fitted");
+
+                    b.Property<bool>("IrColour")
+                        .HasColumnType("boolean")
+                        .HasColumnName("ir_colour");
+
+                    b.Property<string>("IrFilterDirection")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("ir_filter_direction");
+
+                    b.Property<string>("IrMode")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("ir_mode");
+
+                    b.Property<string>("IrStatus")
+                        .HasColumnType("text")
+                        .HasColumnName("ir_status");
+
                     b.Property<DateTime?>("LastSeenAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_seen_at");
