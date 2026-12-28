@@ -46,7 +46,8 @@ namespace timelapse.api.Helpers
     // Device.AdhocCaptureDeliveredAt). Only callers that return the device may call this.
     public static class DeviceContactHelper
     {
-        public static void Record(Device device, ILogger logger, string? firmwareVersion = null, string? firmwareBoard = null)
+        public static void Record(Device device, ILogger logger, string? firmwareVersion = null, string? firmwareBoard = null,
+            string? irStatus = null)
         {
             var now = DateTime.UtcNow;
             device.LastSeenAt = now;
@@ -58,6 +59,25 @@ namespace timelapse.api.Helpers
                 device.SetupApDeliveredAt = now;
             }
             FirmwareReportHelper.Record(device, firmwareVersion, firmwareBoard);
+            IrReportHelper.Record(device, irStatus);
+        }
+    }
+
+    // Records what a board says about its IR board - see Device.IrBoardFitted. "none" = not fitted,
+    // anything else is a status line. No header (older firmware, image uploads) changes nothing.
+    public static class IrReportHelper
+    {
+        public const string Header = "X-IR-Status";
+        const int MaxLength = 200;
+
+        public static void Record(Device device, string? status)
+        {
+            if(string.IsNullOrWhiteSpace(status)){
+                return;
+            }
+            status = status.Trim();
+            device.IrBoardFitted = status != "none";
+            device.IrStatus = status == "none" ? null : status.Length > MaxLength ? status[..MaxLength] : status;
         }
     }
 

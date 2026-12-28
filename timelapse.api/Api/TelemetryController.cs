@@ -30,7 +30,8 @@ namespace timelapse.api{
         [HttpPost]
         public ActionResult<Telemetry> Post([FromForm] TelemetryPostModel model,
                 [FromHeader(Name = FirmwareReportHelper.VersionHeader)] string? firmwareVersion = null,
-                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard = null){
+                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard = null,
+                [FromHeader(Name = IrReportHelper.Header)] string? irStatus = null){
 
             // _logger.LogInformation("In Telemetry Post");
             // _logger.LogInformation("SerialNumber: " + model.SerialNumber);
@@ -68,7 +69,7 @@ namespace timelapse.api{
                 ReceivedAt = DateTime.UtcNow
             };
             _appDbContext.Telemetry.Add(telemetry);
-            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard, irStatus);
             _appDbContext.SaveChanges();
 
             RecordGpsFixIfNew(device.Id, telemetry);
@@ -89,7 +90,8 @@ namespace timelapse.api{
         [HttpPost("Batch")]
         public ActionResult PostBatch([FromForm] TelemetryBatchPostModel model,
                 [FromHeader(Name = FirmwareReportHelper.VersionHeader)] string? firmwareVersion = null,
-                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard = null){
+                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard = null,
+                [FromHeader(Name = IrReportHelper.Header)] string? irStatus = null){
 
             Device device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == model.SerialNumber);
             if(device==null){
@@ -135,7 +137,7 @@ namespace timelapse.api{
             }).ToList();
 
             _appDbContext.Telemetry.AddRange(saved);
-            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard, irStatus);
             _appDbContext.SaveChanges();
 
             // Oldest first, and only when the fix changes - every record between fixes repeats the

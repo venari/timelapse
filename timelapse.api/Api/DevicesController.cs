@@ -149,6 +149,11 @@ namespace timelapse.api{
                 device.Vflip,
                 device.EnableLongExposureAtNight,
                 device.LongExposureXclkHz,
+                device.IrMode,
+                device.IrFilterDirection,
+                device.IrColour,
+                device.IrBoardFitted,
+                device.IrStatus,
                 device.GeoIntervalS,
                 device.AutoSyncPeriodS,
                 device.ConfigCheckIntervalS,
@@ -452,7 +457,8 @@ namespace timelapse.api{
         public ActionResult<object> GetConfig([FromQuery] string serialNumber,
                 [FromQuery] int? setupApDone, [FromQuery] bool? setupApOpened,
                 [FromHeader(Name = FirmwareReportHelper.VersionHeader)] string? firmwareVersion,
-                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard){
+                [FromHeader(Name = FirmwareReportHelper.BoardHeader)] string? firmwareBoard,
+                [FromHeader(Name = IrReportHelper.Header)] string? irStatus){
             Device? device = _appDbContext.Devices.FirstOrDefault(d => d.SerialNumber == serialNumber);
             if(device == null){
                 if(!string.IsNullOrEmpty(serialNumber) && !_appDbContext.UnregisteredDevices.Any(d => d.SerialNumber == serialNumber)){
@@ -462,7 +468,7 @@ namespace timelapse.api{
                 return new NotFoundResult();
             }
             // Also the board's heartbeat - see Device.LastSeenAt.
-            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard);
+            DeviceContactHelper.Record(device, _logger, firmwareVersion, firmwareBoard, irStatus);
             if(setupApDone.HasValue && setupApDone.Value == device.SetupApRequestId){
                 device.SetupApLastResult = setupApOpened == true ? "Opened" : "Not opened - see the device log";
                 device.SetupApLastResultAt = DateTime.UtcNow;

@@ -232,12 +232,14 @@ Don't look into the lit LEDs up close: the light is strong even though it's near
 ## In the normal firmware
 
 - The board is detected on every boot; units without one behave as before.
-- `irMode` in the SD card's `config.json`: `auto` (default) uses IR once the sun is 6° below the horizon, `off` never does, and `night` always does, for testing in daylight.
+- The website's camera edit page has the infrared mode and filter direction, and shows what the board last reported. The setup hotspot page has a 30 s IR test for aiming the LEDs, a button to swap the filter direction, and the mode. The website's values win at the next sync. With the direction on Auto, the board's own setting is used.
+- `irMode` (also in the SD card's `config.json`): `auto` (default) uses IR once the sun is 6° below the horizon, `off` never does, and `night` always does, for testing in daylight.
 - Each lit photo is metered: the camera adjusts exposure and gain with the LEDs on until the brightness is right, and logs a line starting `IR metering`. `(too dark)` means it reached its limits, so the scene needs more LEDs or a closer subject.
 - `irExposureMultiplier` (1–4, default 3) is the longest exposure metering may use. Lower it if moving things blur too much.
 - `irMaxGain` (1–64, default 64) is the highest gain metering may use. Lower it if dark scenes are too noisy.
 - The first lit photo after a reset runs a 10 s check first and logs a line starting `IR check`: the brightness with the LEDs off and on, for each filter position. The LEDs should add clearly more in the night position. If they clearly add more in the day position, the filter is back to front: the firmware swaps the coil direction itself, measures again to confirm, and saves it. It can only do this at night, so check daytime colours after an install. If they add hardly anything in either, something else is blocking IR, such as a coating on the lens.
-- The LEDs are lit only while a photo is being taken, and IR photos are greyscale.
+- The LEDs are lit only while a photo is being taken. IR photos are greyscale unless `irColour` is on (also on the website and setup page); the colours are false, usually pink or purple.
+- LED brightness is fixed at full. The MCP23008 has no PWM, so dimming would need a wire from a spare ESP32 pin to BIN1, with GP4 made an input.
 - The log records the board being found, each filter move, how long the LEDs were on, and any driver fault.
 
 ## Before you solder

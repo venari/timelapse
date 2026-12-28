@@ -59,6 +59,9 @@ const deviceEditSchema = z.object({
   vflip: z.boolean(),
   enableLongExposureAtNight: z.boolean(),
   longExposureXclkHz: z.number().int(),
+  irMode: z.enum(['auto', 'off', 'night']),
+  irFilterDirection: z.enum(['auto', 'normal', 'reversed']),
+  irColour: z.boolean(),
   geoIntervalS: z.number().int(),
   autoSyncPeriodS: z.number().int(),
   configCheckIntervalS: z.number().int().min(0),
@@ -98,6 +101,9 @@ const emptyDefaults: DeviceEditForm = {
   vflip: false,
   enableLongExposureAtNight: true,
   longExposureXclkHz: 8000000,
+  irMode: 'auto',
+  irFilterDirection: 'auto',
+  irColour: false,
   geoIntervalS: 0,
   autoSyncPeriodS: 300,
   configCheckIntervalS: 0,
@@ -177,6 +183,9 @@ export function DeviceEdit() {
       vflip: device.vflip ?? emptyDefaults.vflip,
       enableLongExposureAtNight: device.enableLongExposureAtNight ?? emptyDefaults.enableLongExposureAtNight,
       longExposureXclkHz: device.longExposureXclkHz ?? emptyDefaults.longExposureXclkHz,
+      irMode: device.irMode ?? emptyDefaults.irMode,
+      irFilterDirection: device.irFilterDirection ?? emptyDefaults.irFilterDirection,
+      irColour: device.irColour ?? emptyDefaults.irColour,
       geoIntervalS: device.geoIntervalS ?? emptyDefaults.geoIntervalS,
       autoSyncPeriodS: device.autoSyncPeriodS ?? emptyDefaults.autoSyncPeriodS,
       configCheckIntervalS: device.configCheckIntervalS ?? emptyDefaults.configCheckIntervalS,
@@ -411,6 +420,81 @@ export function DeviceEdit() {
             </div>
           </CardContent>
         </Card>
+
+        {/* Hidden once the board has said it has no IR board; shown (with a note) if it hasn't said. */}
+        {device?.irBoardFitted !== false && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Infrared Night Photos</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm text-muted-foreground">
+                {device?.irBoardFitted
+                  ? `Infrared board fitted: ${device.irStatus}.`
+                  : "This camera hasn't reported whether it has an infrared board. These settings do nothing without one."}
+              </p>
+              <div className="space-y-2">
+                <Label htmlFor="irMode">Infrared LEDs</Label>
+                <Controller
+                  name="irMode"
+                  control={control}
+                  render={({ field: { value, onChange } }) => (
+                    <Select value={value} onValueChange={onChange}>
+                      <SelectTrigger id="irMode">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">At night</SelectItem>
+                        <SelectItem value="off">Off</SelectItem>
+                        <SelectItem value="night">Always (testing)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+                <p className="text-sm text-muted-foreground">
+                  Always uses it in daylight too - set it back afterwards.
+                </p>
+              </div>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="irColour">Keep Infrared Photos in Colour</Label>
+                <Controller
+                  name="irColour"
+                  control={control}
+                  render={({ field: { value, onChange } }) => (
+                    <Switch id="irColour" checked={value} onCheckedChange={onChange} />
+                  )}
+                />
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Infrared has no real colours, so expect a pink or purple cast. Off makes these photos black and white.
+              </p>
+              <div className="space-y-2">
+                <Label htmlFor="irFilterDirection">Filter Direction</Label>
+                <Controller
+                  name="irFilterDirection"
+                  control={control}
+                  render={({ field: { value, onChange } }) => (
+                    <Select value={value} onValueChange={onChange}>
+                      <SelectTrigger id="irFilterDirection">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">Auto - the camera works it out</SelectItem>
+                        <SelectItem value="normal">Normal</SelectItem>
+                        <SelectItem value="reversed">Reversed</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+                <p className="text-sm text-muted-foreground">
+                  Leave on Auto unless daytime photos stay pink or purple, or night photos stay dark: the camera
+                  corrects a filter wired back to front on its first night photo after a restart. Otherwise pick
+                  whichever of Normal and Reversed it isn't using now.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         <Card>
           <CardHeader>
