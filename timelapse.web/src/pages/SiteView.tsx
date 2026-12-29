@@ -16,7 +16,7 @@ import { LastSeen } from '@/components/DeviceCard';
 import { AdhocCaptureButton } from '@/components/AdhocCaptureButton';
 import { DeviceClaimCard } from '@/components/DeviceClaimCard';
 import { PrivacyMaskEditor } from '@/components/PrivacyMaskEditor';
-import { batteryColor, showViewpointNames } from '@/lib/siteUi';
+import { batteryColor, showViewpointNames, timelineSchedule } from '@/lib/siteUi';
 import type { TimelineMarker } from '@/components/ImageTimeline';
 import { Battery, Camera, EyeOff, Loader2, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
 import type { Site, Viewpoint } from '@/types';
@@ -198,6 +198,16 @@ function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoin
   const camera = viewpoint.currentCamera;
   const assignments = viewpoint.assignments ?? [];
 
+  // The camera's schedule, so the timeline knows what counts as a gap. A site user may not be
+  // able to see the camera itself (e.g. leased in), so this is optional.
+  const { data: device } = useQuery({
+    queryKey: ['device', camera?.deviceId],
+    queryFn: () => api.getDevice(camera!.deviceId),
+    enabled: !!camera,
+    retry: false,
+  });
+  const schedule = device ? timelineSchedule(device) : undefined;
+
   // Swaps on the timeline: each camera after the first going in, and a camera coming off with
   // nothing replacing it.
   const ordered = [...assignments].sort((a, b) => a.startTime.localeCompare(b.startTime));
@@ -293,6 +303,8 @@ function ViewpointSection({ site, viewpoint, onChanged }: { site: Site; viewpoin
         markers={markers}
         cameraName={assignments.length > 1 ? (id) => names.get(id) : undefined}
         latestAt={viewpoint.latestImage?.timestamp}
+        night={schedule?.night}
+        gapThresholdMs={schedule?.gapThresholdMs}
       />
 
       {site.canManage && (

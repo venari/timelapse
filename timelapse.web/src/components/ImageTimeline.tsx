@@ -42,7 +42,7 @@ interface ImageTimelineProps {
   onSeek: (index: number) => void;
   /** When the device sleeps overnight, the schedule so those gaps read as expected. */
   night?: NightSchedule;
-  /** A gap with no frames longer than this counts as missing footage. */
+  /** A gap with no frames longer than this counts as missing footage (raised when photos are sparser). */
   gapThresholdMs?: number;
   /** Flagged moments (camera swaps) - drawn as markers, listed in the legend. */
   markers?: TimelineMarker[];
@@ -60,6 +60,19 @@ const DAY = 24 * HOUR;
 const SLOTS = 240;
 
 const DEFAULT_GAP_THRESHOLD_MS = 15 * MINUTE;
+
+// However short the threshold, a gap must also be this many times the usual spacing between
+// photos, so one arriving a little late (or a single missed one) isn't called out.
+const GAP_CADENCE_MULTIPLE = 2.5;
+
+// The usual (median) spacing between photos, or 0 with too few to tell. Read from the photos
+// because the configured interval isn't always known: feeds poll on their own schedule, and a
+// site user may not be able to see the camera. `times` is sorted.
+function usualSpacingMs(times: number[]): number {
+  if (times.length < 3) return 0;
+  const spacings = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+  return spacings[Math.floor((spacings.length - 1) / 2)];
+}
 
 // Diagonal hatch used to mark "device asleep overnight" stretches.
 const NIGHT_STRIPES =
@@ -154,11 +167,12 @@ export function ImageTimeline({
   // into "expected" (mostly overnight) and daytime anomalies.
   const gaps = useMemo(() => {
     const edges = [windowStart, ...times.filter((t) => t >= windowStart && t <= windowEnd), windowEnd];
+    const threshold = Math.max(gapThresholdMs, usualSpacingMs(times) * GAP_CADENCE_MULTIPLE);
     const all: Array<{ start: number; end: number; expected: boolean }> = [];
     for (let i = 0; i < edges.length - 1; i++) {
       const start = edges[i];
       const end = edges[i + 1];
-      if (end - start <= gapThresholdMs) continue;
+      if (end - start <= threshold) continue;
       const expected = overlapMs(start, end, nightIntervals) >= (end - start) * 0.8;
       all.push({ start, end, expected });
     }
